@@ -643,6 +643,13 @@ function dialog({ title, html = '', fields = [], buttons = [{ label: 'OK', value
 const confirmDlg = async (title, text, okLabel = 'Delete') =>
   (await dialog({ title, html: `<p>${esc(text)}</p>`, buttons: [{ label: 'Cancel', value: 'no' }, { label: okLabel, value: 'yes', cls: 'danger' }] })).button === 'yes';
 
+function downloadBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
 function download(name, text, type) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -684,6 +691,7 @@ async function renderLibrary() {
       if (r.button === 'ok' && r.values.name.trim()) { m.name = r.values.name.trim(); await store.putMap(m); renderLibrary(); }
     };
   });
+  renderBackupStatus(maps.length);
 }
 
 // ================================================================
@@ -1664,7 +1672,7 @@ async function openSettings() {
 // ================================================================
 async function moreMenu() {
   const items = [
-    ['meetup', '👥', 'Meet-up'], ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
+    ['meetup', '👥', 'Meet-up'], ['backup', '💾', 'Backup'], ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
     ['import', '⬆', 'Import trails'], ['export', '⬇', 'Export'],
     ['calibrate', '🎯', 'Calibrate'], ['settings', '⚙', 'Settings'],
   ];
@@ -1675,6 +1683,7 @@ async function moreMenu() {
   });
   switch (r.button) {
     case 'meetup': meetupMenu(); break;
+    case 'backup': backupMenu(); break;
     case 'lock': lockScreen(); break;
     case 'fit': S.follow = false; $('btnLocate').classList.remove('on'); fitView(); break;
     case 'import': renderFeatures(); $('drawer').classList.add('open'); break;
@@ -1692,6 +1701,163 @@ async function calibrateButton() {
     if (!ok) return;
   }
   setMode('calibrate');
+}
+
+// ================================================================
+// Backup & restore: one .zip with every map image, map data (pins, rides,
+// calibration), settings, Sled spot, meet-ups and the fuel count.
+// ================================================================
+const BACKUP_KEY = 'slednav:lastBackup';
+const BACKUP_LOCAL_KEYS = [SETTINGS_KEY, TRUCK_KEY, MEETUP_KEY, FUEL_KEY];
+const BACKUP_VERSION = 1;
+
+function renderBackupStatus(mapCount) {
+  const last = +localStorage.getItem(BACKUP_KEY) || 0;
+  const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
+  const when = last == null || !last ? 'never' : days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
+  const stale = mapCount > 0 && (!last || days >= 14);
+  const row = $('backupRow');
+  row.classList.toggle('stale', stale);
+  row.innerHTML = `<span>💾 Last backup: <b>${when}</b>${stale ? '<br><small>Maps, pins and rides live only on this phone until you back them up.</small>' : ''}</span>
+    <button id="bkSave" class="primary">Back up</button><button id="bkLoad">Restore</button>`;
+  $('bkSave').onclick = backupFlow;
+  $('bkLoad').onclick = () => $('restoreInput').click();
+}
+
+async function backupMenu() {
+  const last = +localStorage.getItem(BACKUP_KEY) || 0;
+  const r = await dialog({
+    title: '💾 Backup',
+    html: `<p>Save all your maps, pins, rides, settings, Sled spot and meet-ups to one file. Restore it on this or another phone.</p>
+      <p><small>Last backup: ${last ? new Date(last).toLocaleString() : 'never'}</small></p>`,
+    buttons: [{ label: 'Close', value: 'no' }, { label: 'Restore', value: 'load' }, { label: 'Back up now', value: 'save', cls: 'primary' }],
+  });
+  if (r.button === 'save') backupFlow();
+  if (r.button === 'load') $('restoreInput').click(); // still inside the tap, so the file picker may open
+}
+
+async function createBackup() {
+  const { zipSync, strToU8 } = await import(FFLATE_URL);
+  const files = {};
+  const maps = [];
+  for (const m of await store.allMaps()) {
+    const blob = await store.getImage(m.id);
+    if (!blob) continue;
+    const type = blob.type || 'image/jpeg';
+    const path = `images/${m.id}.${type === 'image/png' ? 'png' : type === 'image/webp' ? 'webp' : 'jpg'}`;
+    files[path] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }]; // images are already compressed
+    maps.push({ ...m, image: path, imageType: type });
+  }
+  const local = {};
+  for (const k of BACKUP_LOCAL_KEYS) { const v = localStorage.getItem(k); if (v != null) local[k] = v; }
+  const manifest = { app: 'SledNav', version: BACKUP_VERSION, created: new Date().toISOString(), maps, local };
+  files['backup.json'] = strToU8(JSON.stringify(manifest));
+  const d = new Date(); // local date, not UTC
+  const name = `SledNav-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.zip`;
+  return {
+    file: new File([zipSync(files)], name, { type: 'application/zip' }),
+    maps: maps.length,
+    items: maps.reduce((s, m) => s + (m.features?.length || 0), 0),
+  };
+}
+
+async function backupFlow() {
+  toast('Preparing backup…', 60000);
+  let b;
+  try { b = await createBackup(); } catch (e) { console.error(e); return toast('Backup failed: ' + (e.message || e)); }
+  toast('Backup ready', 800);
+  const mb = (b.file.size / 1048576).toFixed(1);
+  const useShare = isIOS && navigator.canShare?.({ files: [b.file] });
+  // A second tap ("Save") is needed: the share sheet only opens straight from a tap.
+  const r = await dialog({
+    title: 'Backup ready',
+    html: `<p><b>${b.maps}</b> map${b.maps === 1 ? '' : 's'}, <b>${b.items}</b> pins and rides, plus settings, Sled spot and meet-ups. <b>${mb} MB</b>.</p>
+      <p><small>${useShare
+        ? 'Tap Save, then choose <b>Save to Files</b> (iCloud Drive keeps it safe if the phone is lost), or AirDrop or email it to yourself.'
+        : 'Keep it somewhere off this device, such as iCloud Drive, Google Drive, a computer or email.'}</small></p>`,
+    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Save', value: 'save', cls: 'primary' }],
+  });
+  if (r.button !== 'save') return;
+  if (useShare) {
+    try { await navigator.share({ files: [b.file], title: 'SledNav backup' }); }
+    catch (e) { if (e.name === 'AbortError') return; downloadBlob(b.file, b.file.name); }
+  } else downloadBlob(b.file, b.file.name);
+  localStorage.setItem(BACKUP_KEY, Date.now());
+  if (!S.map) renderLibrary();
+  toast('Backup saved');
+}
+
+async function restoreFile(file) {
+  let man, files;
+  try {
+    const { unzipSync, strFromU8 } = await import(FFLATE_URL);
+    files = unzipSync(new Uint8Array(await file.arrayBuffer()));
+    man = JSON.parse(strFromU8(files['backup.json'] || new Uint8Array()));
+    if (man.app !== 'SledNav' || !Array.isArray(man.maps)) throw new Error('not a SledNav backup');
+    if (man.version > BACKUP_VERSION) throw new Error('made by a newer SledNav. Update the app first');
+  } catch (e) {
+    return toast(`Can't restore: ${/SledNav|newer/.test(e.message) ? e.message : 'this isn\'t a SledNav backup file'}`, 4000);
+  }
+  const current = await store.allMaps();
+  const have = new Set(current.map((m) => m.id));
+  const fresh = man.maps.filter((m) => !have.has(m.id)).length;
+  const items = man.maps.reduce((s, m) => s + (m.features?.length || 0), 0);
+  const r = await dialog({
+    title: 'Restore backup',
+    html: `<p>Backup from <b>${esc(new Date(man.created).toLocaleString())}</b>: ${man.maps.length} map${man.maps.length === 1 ? '' : 's'}, ${items} pins and rides.</p>
+      <p><small><b>Merge</b> adds the ${fresh} map${fresh === 1 ? '' : 's'} you don't have and any missing meet-ups, and keeps everything already on this phone.<br>
+      <b>Replace all</b> deletes this phone's ${current.length} map${current.length === 1 ? '' : 's'} and settings and restores the backup exactly.</small></p>`,
+    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Replace all', value: 'replace', cls: 'danger' }, { label: 'Merge', value: 'merge', cls: 'primary' }],
+  });
+  if (r.button === 'replace') {
+    if (current.length && !(await confirmDlg('Replace everything?', `This deletes the ${current.length} map${current.length === 1 ? '' : 's'} on this phone, with their pins and rides, and can't be undone.`, 'Replace all'))) return;
+  } else if (r.button !== 'merge') return;
+  toast('Restoring…', 60000);
+  try {
+    const res = await applyRestore(man, files, r.button === 'replace');
+    toast(`Restored ${res.added} map${res.added === 1 ? '' : 's'}` + (res.skipped ? ` (${res.skipped} already here)` : ''), 3500);
+  } catch (e) {
+    console.error(e);
+    toast('Restore failed: ' + (e.message || e), 4000);
+  }
+  applyTheme();
+  if (S.map) await closeMap(); else renderLibrary();
+}
+
+async function applyRestore(man, files, replace) {
+  if (replace) for (const m of await store.allMaps()) await store.deleteMap(m.id);
+  const have = new Set((await store.allMaps()).map((m) => m.id));
+  let added = 0, skipped = 0;
+  for (const m of man.maps) {
+    const bytes = files[m.image];
+    if (typeof m.id !== 'string' || !bytes || !(m.width > 0 && m.height > 0)) { skipped++; continue; }
+    if (have.has(m.id)) { skipped++; continue; }
+    const { image, imageType, ...meta } = m;
+    await store.putImage(m.id, new Blob([bytes], { type: /^image\/(png|jpeg|webp)$/.test(imageType) ? imageType : 'image/jpeg' }));
+    await store.putMap({ ...meta, features: Array.isArray(meta.features) ? meta.features : [] });
+    added++;
+  }
+  const local = man.local && typeof man.local === 'object' ? man.local : {};
+  const val = (k) => (typeof local[k] === 'string' ? local[k] : null);
+  if (replace) {
+    for (const k of BACKUP_LOCAL_KEYS) {
+      if (val(k) != null) localStorage.setItem(k, val(k)); else localStorage.removeItem(k);
+    }
+  } else {
+    // Merge: keep this phone's settings / Sled spot / fuel; fill them in only if missing. Union the meet-ups.
+    for (const k of [SETTINGS_KEY, TRUCK_KEY, FUEL_KEY]) if (localStorage.getItem(k) == null && val(k) != null) localStorage.setItem(k, val(k));
+    try {
+      const incoming = JSON.parse(val(MEETUP_KEY) || '[]');
+      if (Array.isArray(incoming)) {
+        const mine = getMeetups();
+        const ids = new Set(mine.map((x) => x.id));
+        setMeetups([...mine, ...incoming.filter((x) => x && !ids.has(x.id) && Math.abs(x.lat) <= 90 && Math.abs(x.lon) <= 180)]);
+      }
+    } catch { /* ignore bad meet-up data */ }
+  }
+  // Reload settings into the live object
+  try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); } catch { /* keep current */ }
+  return { added, skipped };
 }
 
 // Low battery warnings (where the browser exposes battery level; iPhone Safari does not)
@@ -1713,7 +1879,8 @@ async function watchBattery() {
 // ================================================================
 function wire() {
   // iOS greys out files whose type it can't map from `accept` (.kmz, .gpx, .kml…), so let it show everything.
-  if (isIOS) { $('fileInput').removeAttribute('accept'); $('featInput').removeAttribute('accept'); }
+  if (isIOS) { $('fileInput').removeAttribute('accept'); $('featInput').removeAttribute('accept'); $('restoreInput').removeAttribute('accept'); }
+  $('restoreInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreFile(f); };
   $('fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) handleImport(f); };
   $('btnSettings').onclick = openSettings;
   $('btnMeetLib').onclick = meetupMenu;

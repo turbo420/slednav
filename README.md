@@ -28,6 +28,11 @@ Share → Add to Home Screen.
   `#pin=` fragment, which browsers never send to a server. On iPhone a tapped link opens in Safari, so
   use **Copy** there, then **Paste from a friend** in the home-screen app. Plain `lat, lon` text
   pastes too.
+- **Backup and restore** (library screen, or More → Backup): saves every map, pin, ride,
+  setting, Sled spot and meet-up into one `SledNav-backup-YYYY-MM-DD.zip`. On iPhone, Save opens the
+  share sheet, so choose **Save to Files** (iCloud Drive) or AirDrop or email it. **Restore** either
+  **merges** (adds missing maps and meet-ups and keeps this phone's settings) or **replaces all**. The
+  library shows when you last backed up and highlights it after 14 days.
 - **SOS screen**: large latitude/longitude, degrees-minutes-seconds and the **USNG/MGRS** grid
   reference that search and rescue uses, plus accuracy, elevation and the direction to your sled spot.
   Buttons: **Call 911**, **Text my location** to your emergency contact (a text can get through on
