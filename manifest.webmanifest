@@ -1,13 +1,13 @@
 {
-  "name": "FieldMap",
-  "short_name": "FieldMap",
-  "description": "Offline georeferenced maps with GPS, pins, tracks and measuring.",
+  "name": "SledNav",
+  "short_name": "SledNav",
+  "description": "Offline snowmobile trail maps: GPS, rides, fuel range, truck finder and emergency location.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#f4efe4",
-  "theme_color": "#1f3b2d",
+  "background_color": "#eef3f8",
+  "theme_color": "#14213d",
   "icons": [
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
   ]

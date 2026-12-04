@@ -1,7 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#1f3b2d"/>
-  <path d="M96 150 l100 -40 l120 40 l100 -40 v252 l-100 40 l-120 -40 l-100 40z" fill="#f4efe4"/>
-  <path d="M196 110 v252 M316 150 v252" stroke="#c9c1ad" stroke-width="10"/>
-  <path d="M120 300 q60 -80 120 -30 t140 -60" fill="none" stroke="#4f7a4a" stroke-width="14" stroke-linecap="round"/>
-  <circle cx="320" cy="215" r="26" fill="#2b7de0" stroke="#fff" stroke-width="10"/>
+  <rect width="512" height="512" rx="96" fill="#14213d"/>
+  <!-- mountains with snow caps -->
+  <path d="M40 380 L190 170 L270 270 L330 200 L472 380 Z" fill="#3d5a80"/>
+  <path d="M190 170 L232 229 L210 222 L190 240 L168 220 L150 226 Z" fill="#fff"/>
+  <path d="M330 200 L366 246 L348 242 L330 256 L314 240 L300 244 Z" fill="#fff"/>
+  <!-- snow ground -->
+  <path d="M0 360 Q256 330 512 360 V512 H0 Z" fill="#eef3f8"/>
+  <!-- trail track -->
+  <path d="M90 470 C170 420 240 430 300 400 S400 360 440 330" fill="none" stroke="#ff6b1a" stroke-width="22" stroke-linecap="round" stroke-dasharray="2 34"/>
+  <!-- location marker -->
+  <circle cx="440" cy="330" r="28" fill="#2b8fd6" stroke="#fff" stroke-width="10"/>
 </svg>

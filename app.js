@@ -1,5 +1,6 @@
-// FieldMap — offline georeferenced map viewer (PWA)
+// SledNav: offline snowmobile trail maps (PWA)
 // ---------------------------------------------------------------
+import { toMgrs, fmtDms, bearing, cardinal } from './geo-utils.js';
 const PDFJS_VER = '4.10.38';
 const PDFJS_URL = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VER}/build/pdf.min.mjs`;
 const PDFJS_WORKER = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VER}/build/pdf.worker.min.mjs`;
@@ -18,6 +19,7 @@ const store = {
   db: null,
   open() {
     return new Promise((res, rej) => {
+      // DB keeps its original name so maps imported before the SledNav rename are kept
       const r = indexedDB.open('fieldmap', 1);
       r.onupgradeneeded = () => {
         r.result.createObjectStore('maps', { keyPath: 'id' });
@@ -50,14 +52,32 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 // ================================================================
 // Units & formatting
 // ================================================================
-let metric = localStorage.getItem('units') !== 'imperial';
+const SETTINGS_KEY = 'slednav:settings';
+const settings = {
+  theme: 'day',                                    // day | sun | night
+  units: localStorage.getItem('units') || 'imperial',
+  fuelRange: 0,                                    // metres on a full tank, 0 = off
+  contactName: '', contactPhone: '',
+  ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'),
+};
+const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+const isMetric = () => settings.units !== 'imperial';
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+const fmtSpeed = (ms) => (ms == null ? '–' : Math.round(isMetric() ? ms * 3.6 : ms * 2.23694).toString());
+const speedUnit = () => (isMetric() ? 'km/h' : 'mph');
+const fmtElev = (m) => (m == null ? '–' : isMetric() ? `${Math.round(m)} m` : `${Math.round(m * 3.28084)} ft`);
+const fmtDuration = (sec) => {
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(Math.floor(sec % 60)).padStart(2, '0')}s`;
+};
 function fmtDist(m) {
-  if (metric) return m < 1000 ? `${m.toFixed(0)} m` : `${(m / 1000).toFixed(2)} km`;
+  if (isMetric()) return m < 1000 ? `${m.toFixed(0)} m` : `${(m / 1000).toFixed(2)} km`;
   const ft = m * 3.28084;
   return ft < 1000 ? `${ft.toFixed(0)} ft` : `${(m / 1609.344).toFixed(2)} mi`;
 }
 function fmtArea(m2) {
-  if (metric) return m2 < 1e5 ? `${m2.toFixed(0)} m²` : `${(m2 / 1e4).toFixed(2)} ha`;
+  if (isMetric()) return m2 < 1e5 ? `${m2.toFixed(0)} m²` : `${(m2 / 1e4).toFixed(2)} ha`;
   const ac = m2 / 4046.856;
   return ac < 1 ? `${(m2 * 10.7639).toFixed(0)} ft²` : `${ac.toFixed(2)} ac`;
 }
@@ -598,10 +618,23 @@ function dialog({ title, html = '', fields = [], buttons = [{ label: 'OK', value
       : `<input name="${f.name}" type="${f.type || 'text'}" ${f.step ? `step="${f.step}"` : ''} value="${esc(f.value)}">`}</label>`).join('') +
     `<div class="actions">${buttons.map((b) => `<button value="${b.value}" class="${b.cls || ''}">${esc(b.label)}</button>`).join('')}</div>`;
   return new Promise((res) => {
-    dlg.onclose = () => {
-      const values = Object.fromEntries(new FormData(form));
-      res({ button: dlg.returnValue, values });
+    // Resolve on submit (fires immediately) rather than relying only on the 'close' event,
+    // which some browsers defer until the next rendered frame.
+    let done = false;
+    const finish = (button) => {
+      if (done) return;
+      done = true;
+      form.onsubmit = dlg.onclose = null;
+      res({ button, values: Object.fromEntries(new FormData(form)) });
     };
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const button = e.submitter?.value ?? primary.value;
+      finish(button);
+      dlg.close(button);
+    };
+    // (Escape key path.) Ignore a late 'close' from the previous dialog if this one is already showing.
+    dlg.onclose = () => { if (!dlg.open) finish(dlg.returnValue); };
     dlg.returnValue = '';
     dlg.showModal();
     form.querySelector('input,textarea')?.focus();
@@ -664,9 +697,17 @@ const S = {
   mode: 'view',            // view | measure | calibrate
   measure: [],             // [[lat,lon]] or [[px,py]] if not georeferenced
   calPoints: [],
-  pos: null,               // {lat, lon, acc, heading}
+  pos: null,               // {lat, lon, acc, heading, alt}
+  speed: null,             // m/s
+  course: null,            // direction of travel, degrees
+  compass: null,           // device compass heading, degrees
+  lastFix: null,           // previous raw fix {lat, lon, t}
+  anchor: null,            // last fix used for distance (filters GPS jitter)
   follow: false,
-  track: null,             // feature being recorded
+  track: null,             // ride being recorded (a 'track' feature with .stats)
+  nav: null,               // {name, lat, lon} navigation target
+  fuelLow: false,
+  sosOpen: false,
   dirty: true,
 };
 let watchId = null, wakeLock = null;
@@ -683,12 +724,13 @@ async function openMap(m) {
   resize();
   fitView();
   startGps();
-  if (!S.geo) toast('This map has no georeference yet. Tap Calibrate.', 4000);
+  updateDash(); updateNav();
+  if (!S.geo) toast('This map has no georeference yet. Tap More → Calibrate.', 4000);
 }
 
 async function closeMap() {
   if (S.track) await stopTrack();
-  stopGps();
+  if (!S.sosOpen) stopGps();
   S.img?.close?.();
   S.map = S.img = S.geo = null;
   $('drawer').classList.remove('open');
@@ -778,6 +820,13 @@ function draw() {
       label([x + 12, y - 12], String(i + 1));
     });
   }
+  // Truck and navigation target
+  const truck = getTruck();
+  if (g && truck) drawTruck(llToScreen([truck.lat, truck.lon]));
+  if (g && S.nav && S.pos) {
+    drawLine([llToScreen([S.pos.lat, S.pos.lon]), llToScreen([S.nav.lat, S.nav.lon])], '#ff6b1a', 3, [10, 8]);
+    if (!(truck && S.nav.truck)) dot(llToScreen([S.nav.lat, S.nav.lon]), 9, '#ff6b1a', '#fff', 3);
+  }
   // GPS position
   if (g && S.pos) {
     const [px, py] = g.toPx(S.pos.lat, S.pos.lon);
@@ -819,6 +868,15 @@ function drawPin([x, y], color, name) {
   dot([x, y - 22], 4, '#fff', '#fff', 0);
   if (name && S.view.s > 0.15) label([x + 13, y - 22], name);
 }
+function drawTruck([x, y]) {
+  ctx.fillStyle = '#ff6b1a'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.roundRect(x - 17, y - 17, 34, 34, 8); ctx.fill(); ctx.stroke();
+  ctx.font = '20px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('🛻', x, y + 1);
+  ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+  if (S.view.s > 0.1) label([x + 20, y], 'Truck');
+}
 function label([x, y], text) {
   ctx.font = '600 12px system-ui, sans-serif';
   ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.fillStyle = '#1d1f1c';
@@ -832,7 +890,6 @@ function updateReadout() {
     txt = `✛ ${fmtLL(lat, lon)}`;
     if (S.pos) txt += `  ·  ${fmtDist(haversine([S.pos.lat, S.pos.lon], [lat, lon]))} from you`;
   } else txt = 'Not georeferenced';
-  if (S.track) txt = `● REC ${fmtDist(pathLength(S.track.coords))}  ·  ` + txt;
   const el = $('coordReadout');
   if (el.textContent !== txt) el.textContent = txt;
 }
@@ -907,24 +964,56 @@ function onTap(sx, sy) {
 // GPS
 // ================================================================
 function startGps() {
+  if (watchId != null) return;
   if (!('geolocation' in navigator)) { toast('GPS not available on this device'); return; }
-  watchId = navigator.geolocation.watchPosition((p) => {
-    S.pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, heading: p.coords.heading };
-    if (S.track && p.coords.accuracy < 50) {
-      const pts = S.track.coords, last = pts[pts.length - 1];
-      if (!last || haversine(last, [S.pos.lat, S.pos.lon]) > 5) {
-        pts.push([S.pos.lat, S.pos.lon]);
-        S.track.times.push(new Date(p.timestamp).toISOString());
-        if (pts.length % 10 === 0) save();
-      }
-    }
-    if (S.follow && S.geo) centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon));
-    S.dirty = true;
-  }, (err) => toast('GPS: ' + err.message), { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+  watchId = navigator.geolocation.watchPosition(onFix,
+    (err) => toast('GPS: ' + err.message), { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
 }
 function stopGps() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
-  watchId = null; S.pos = null;
+  watchId = null; S.pos = null; S.speed = null; S.lastFix = null; S.anchor = null;
+}
+
+function onFix(p) {
+  const c = p.coords, t = p.timestamp;
+  const here = [c.latitude, c.longitude];
+  const prev = S.lastFix;
+  const dt = prev ? Math.min((t - prev.t) / 1000, 10) : 0;
+
+  // Speed: use the receiver's value, else estimate from the last fix
+  let spd = c.speed != null && c.speed >= 0 ? c.speed : null;
+  if (spd == null && prev && dt > 0 && c.accuracy < 50) spd = haversine([prev.lat, prev.lon], here) / dt;
+  S.speed = spd;
+
+  // Distance only counts once we've moved further than the GPS noise
+  const good = c.accuracy < 50;
+  const moved = good && S.anchor ? haversine(S.anchor, here) : 0;
+  if (good && (!S.anchor || moved > Math.max(5, c.accuracy / 2))) {
+    if (S.anchor) {
+      if (c.heading == null || isNaN(c.heading)) S.course = bearing(S.anchor, here);
+      addFuelUsed(moved);
+      if (S.track) S.track.stats.dist += moved;
+    }
+    S.anchor = here;
+    if (S.track) {
+      S.track.coords.push(here);
+      S.track.times.push(new Date(t).toISOString());
+      if (S.track.coords.length % 10 === 0) save();
+    }
+  }
+  if (c.heading != null && !isNaN(c.heading) && (spd ?? 0) > 1) S.course = c.heading;
+
+  if (S.track && spd != null) {
+    if (spd > 1.5) S.track.stats.movingSec += dt;
+    if (c.accuracy < 30 && spd < 70) S.track.stats.maxSpeed = Math.max(S.track.stats.maxSpeed, spd);
+  }
+
+  S.lastFix = { lat: here[0], lon: here[1], t };
+  S.pos = { lat: here[0], lon: here[1], acc: c.accuracy, heading: S.course, alt: c.altitude };
+  if (S.follow && S.geo) centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon));
+  S.dirty = true;
+  updateDash(); updateNav(); checkFuel();
+  if (S.sosOpen) renderSos();
 }
 
 // ================================================================
@@ -945,13 +1034,19 @@ async function addPin() {
 async function editFeature(f) {
   const info = f.type === 'pin'
     ? `<p><small>${fmtLL(...f.coords[0])}${S.pos ? ' · ' + fmtDist(haversine([S.pos.lat, S.pos.lon], f.coords[0])) + ' away' : ''}</small></p>`
-    : `<p><small>${f.coords.length} points · ${fmtDist(pathLength(f.coords))}</small></p>`;
+    : `<p><small>${f.coords.length} points · ${fmtDist(pathLength(f.coords))}${f.stats ? ` · ${fmtDuration((f.stats.end - f.stats.start) / 1000)} · max ${fmtSpeed(f.stats.maxSpeed)} ${speedUnit()}` : ''}</small></p>`;
+  const btns = [{ label: 'Delete', value: 'del', cls: 'danger' }, { label: 'Go to', value: 'go' }, { label: 'Cancel', value: 'no' }, { label: 'Save', value: 'ok', cls: 'primary' }];
+  if (f.type === 'pin') btns.splice(1, 0, { label: 'Navigate', value: 'nav' });
   const r = await dialog({
-    title: f.type === 'pin' ? 'Pin' : f.type === 'track' ? 'Track' : 'Line',
+    title: f.type === 'pin' ? 'Pin' : f.type === 'track' ? 'Ride' : 'Line',
     html: info + `<p>${COLORS.map((c) => `<label style="display:inline-block;margin-right:.4rem"><input type="radio" name="color" value="${c}" ${c === f.color ? 'checked' : ''} style="width:auto"> <span style="color:${c}">●</span></label>`).join('')}</p>`,
     fields: [{ name: 'name', label: 'Name', value: f.name }, { name: 'note', label: 'Note', type: 'textarea', value: f.note || '' }],
-    buttons: [{ label: 'Delete', value: 'del', cls: 'danger' }, { label: 'Go to', value: 'go' }, { label: 'Cancel', value: 'no' }, { label: 'Save', value: 'ok', cls: 'primary' }],
+    buttons: btns,
   });
+  if (r.button === 'nav') {
+    $('drawer').classList.remove('open');
+    return startNav({ name: f.name, lat: f.coords[0][0], lon: f.coords[0][1] });
+  }
   if (r.button === 'del') {
     if (await confirmDlg('Delete?', `Delete "${f.name}"?`)) S.map.features = S.map.features.filter((x) => x !== f);
   } else if (r.button === 'ok') {
@@ -979,21 +1074,42 @@ function renderFeatures() {
 async function toggleTrack() {
   if (S.track) return stopTrack();
   if (!S.geo) return toast('Calibrate this map first');
-  S.track = { id: uid(), type: 'track', name: `Track ${new Date().toLocaleString()}`, color: COLORS[1], coords: [], times: [], created: Date.now() };
+  const now = Date.now();
+  S.track = {
+    id: uid(), type: 'track', name: `Ride ${new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`,
+    color: COLORS[1], coords: [], times: [], created: now,
+    stats: { start: now, end: now, dist: 0, movingSec: 0, maxSpeed: 0 },
+  };
+  if (S.anchor) { S.track.coords.push(S.anchor); S.track.times.push(new Date().toISOString()); }
   S.map.features.push(S.track);
   $('btnTrack').classList.add('rec'); $('trackLabel').textContent = 'Stop';
   try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
-  toast('Recording track. Keep the app open.');
+  updateDash();
+  toast('Ride started. Keep SledNav open on screen; use 🔓 to lock touch.', 3500);
 }
 async function stopTrack() {
   const t = S.track;
   S.track = null;
-  $('btnTrack').classList.remove('rec'); $('trackLabel').textContent = 'Track';
+  t.stats.end = Date.now();
+  $('btnTrack').classList.remove('rec'); $('trackLabel').textContent = 'Ride';
   wakeLock?.release?.(); wakeLock = null;
+  updateDash();
   if (t.coords.length < 2) {
     S.map.features = S.map.features.filter((f) => f !== t);
-    toast('Track discarded (too short)');
-  } else toast(`Track saved: ${fmtDist(pathLength(t.coords))}`);
+    toast('Ride discarded (too short)');
+  } else {
+    const s = t.stats;
+    const avg = s.movingSec > 0 ? s.dist / s.movingSec : null;
+    dialog({
+      title: 'Ride saved',
+      html: `<p style="font-size:1.1rem;line-height:1.7">
+        Distance: <b>${fmtDist(s.dist)}</b><br>
+        Total time: <b>${fmtDuration((s.end - s.start) / 1000)}</b><br>
+        Moving time: <b>${fmtDuration(s.movingSec)}</b><br>
+        Average moving: <b>${fmtSpeed(avg)} ${speedUnit()}</b><br>
+        Top speed: <b>${fmtSpeed(s.maxSpeed)} ${speedUnit()}</b></p>`,
+    });
+  }
   await save(); S.dirty = true; renderFeatures();
 }
 
@@ -1053,7 +1169,6 @@ function setMode(mode) {
   $('measurePanel').classList.toggle('hidden', mode !== 'measure');
   $('calPanel').classList.toggle('hidden', mode !== 'calibrate');
   $('btnMeasure').classList.toggle('on', mode === 'measure');
-  $('btnCalibrate').classList.toggle('on', mode === 'calibrate');
   $('crosshair').classList.toggle('hidden', mode === 'calibrate');
   if (mode === 'measure') { S.measure = []; updateMeasure(); }
   if (mode === 'calibrate') { S.calPoints = []; updateCal(); }
@@ -1114,8 +1229,291 @@ function exportGpx() {
     `  <wpt lat="${f.coords[0][0]}" lon="${f.coords[0][1]}"><name>${x(f.name)}</name>${f.note ? `<desc>${x(f.note)}</desc>` : ''}<time>${new Date(f.created).toISOString()}</time></wpt>`).join('\n');
   const trks = fs.filter((f) => f.type !== 'pin').map((f) =>
     `  <trk><name>${x(f.name)}</name><trkseg>\n${f.coords.map((c, i) => `    <trkpt lat="${c[0]}" lon="${c[1]}">${f.times?.[i] ? `<time>${f.times[i]}</time>` : ''}</trkpt>`).join('\n')}\n  </trkseg></trk>`).join('\n');
-  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="FieldMap" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${x(S.map.name)}</name></metadata>\n${wpts}\n${trks}\n</gpx>\n`;
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="SledNav" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${x(S.map.name)}</name></metadata>\n${wpts}\n${trks}\n</gpx>\n`;
   download(`${fileBase()}.gpx`, gpx, 'application/gpx+xml');
+}
+
+// ================================================================
+// Truck pin (global: shows on every map)
+// ================================================================
+const TRUCK_KEY = 'slednav:truck';
+const getTruck = () => JSON.parse(localStorage.getItem(TRUCK_KEY) || 'null');
+async function truckButton() {
+  const truck = getTruck();
+  if (!truck) {
+    if (!S.pos) return toast('Waiting for GPS fix…');
+    localStorage.setItem(TRUCK_KEY, JSON.stringify({ lat: S.pos.lat, lon: S.pos.lon, t: Date.now() }));
+    S.dirty = true;
+    return toast('🛻 Truck saved here. Tap Truck again to navigate back.', 3500);
+  }
+  const away = S.pos ? ` · ${fmtDist(haversine([S.pos.lat, S.pos.lon], [truck.lat, truck.lon]))} away` : '';
+  const r = await dialog({
+    title: '🛻 Truck',
+    html: `<p><small>Saved ${new Date(truck.t).toLocaleString()}${away}</small></p>`,
+    buttons: [{ label: 'Remove', value: 'del', cls: 'danger' }, { label: 'Move truck here', value: 'move' }, { label: 'Cancel', value: 'no' }, { label: 'Navigate back', value: 'nav', cls: 'primary' }],
+  });
+  if (r.button === 'nav') startNav({ name: 'Truck', lat: truck.lat, lon: truck.lon, truck: true });
+  if (r.button === 'move') {
+    if (!S.pos) return toast('Waiting for GPS fix…');
+    localStorage.setItem(TRUCK_KEY, JSON.stringify({ lat: S.pos.lat, lon: S.pos.lon, t: Date.now() }));
+    toast('Truck moved to your location');
+  }
+  if (r.button === 'del' && await confirmDlg('Remove truck?', 'Remove the saved truck location?', 'Remove')) {
+    localStorage.removeItem(TRUCK_KEY);
+    if (S.nav?.truck) stopNav();
+  }
+  S.dirty = true;
+}
+
+// ================================================================
+// Navigate to a point
+// ================================================================
+let compassOn = false, navThrottle = 0;
+async function enableCompass() {
+  if (compassOn) return;
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+      if ((await DeviceOrientationEvent.requestPermission()) !== 'granted') return;
+    }
+  } catch { return; }
+  const handler = (e) => {
+    const h = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? (360 - e.alpha) % 360 : null);
+    if (h == null) return;
+    S.compass = h;
+    const now = Date.now();
+    if (now - navThrottle > 200) { navThrottle = now; updateNav(); }
+  };
+  window.addEventListener('deviceorientationabsolute', handler);
+  window.addEventListener('deviceorientation', handler);
+  compassOn = true;
+}
+function startNav(target) {
+  S.nav = target;
+  enableCompass(); // must run from a tap so iOS can ask for compass permission
+  updateNav(); S.dirty = true;
+}
+function stopNav() { S.nav = null; updateNav(); S.dirty = true; }
+function updateNav() {
+  const panel = $('navPanel');
+  panel.classList.toggle('hidden', !S.nav);
+  if (!S.nav) return;
+  $('navName').textContent = S.nav.name;
+  if (!S.pos) { $('navDist').textContent = '…'; $('navBearing').textContent = 'Waiting for GPS'; return; }
+  const here = [S.pos.lat, S.pos.lon], there = [S.nav.lat, S.nav.lon];
+  const d = haversine(here, there), b = bearing(here, there);
+  if (d < 25) { toast(`Arrived at ${S.nav.name}`, 4000); return stopNav(); }
+  // Point the arrow relative to where you're facing: travel direction when moving, else the compass
+  const facing = (S.speed ?? 0) > 2 && S.course != null ? S.course : S.compass;
+  const rel = facing != null ? b - facing : b;
+  $('navArrow').style.transform = `rotate(${rel - 90}deg)`;
+  $('navDist').textContent = fmtDist(d);
+  $('navBearing').textContent = `${cardinal(b)} ${Math.round(b)}°` + (facing == null ? ' · arrow is north-up' : '');
+}
+
+// ================================================================
+// Fuel range estimate
+// ================================================================
+const FUEL_KEY = 'slednav:fuelUsed';
+const fuelUsed = () => +localStorage.getItem(FUEL_KEY) || 0;
+const addFuelUsed = (m) => settings.fuelRange && localStorage.setItem(FUEL_KEY, fuelUsed() + m);
+function checkFuel() {
+  const el = $('fuel');
+  el.classList.toggle('hidden', !settings.fuelRange);
+  if (!settings.fuelRange) return;
+  const left = Math.max(0, settings.fuelRange - fuelUsed());
+  const pct = (left / settings.fuelRange) * 100;
+  $('fuelFill').style.width = pct + '%';
+  // Distance home: truck if saved, else ride start. Trails wind, so allow 30% extra plus a 15% reserve.
+  const truck = getTruck();
+  const home = truck ? [truck.lat, truck.lon] : S.track?.coords[0];
+  const back = home && S.pos ? haversine([S.pos.lat, S.pos.lon], home) * 1.3 : null;
+  const low = back != null ? left < back + settings.fuelRange * 0.15 : pct < 25;
+  $('fuelText').textContent = `⛽ ~${fmtDist(left)} left` + (back != null ? ` · ${truck ? 'truck' : 'start'} ~${fmtDist(back)}` : '');
+  el.classList.toggle('low', low);
+  if (low) showBanner(`⛽ Fuel: turn back soon. About ${fmtDist(left)} left` + (back != null ? `, ${fmtDist(back)} to get back.` : '.'), true);
+  if (low && !S.fuelLow) navigator.vibrate?.([300, 150, 300]);
+  if (!low && S.fuelLow) showBanner(null);
+  S.fuelLow = low;
+}
+async function fuelButton() {
+  if (await confirmDlg('Filled up?', 'Reset the fuel estimate to a full tank?', 'Full tank')) {
+    localStorage.setItem(FUEL_KEY, 0); checkFuel(); toast('⛽ Fuel reset to full');
+  }
+}
+function showBanner(text, alert = false) {
+  const b = $('banner');
+  b.classList.toggle('hidden', !text);
+  b.classList.toggle('alert', alert);
+  if (text) b.textContent = text;
+}
+
+// ================================================================
+// Ride dashboard
+// ================================================================
+function updateDash() {
+  $('dSpeed').textContent = S.pos ? fmtSpeed(S.speed) : '–';
+  $('dSpeedU').textContent = speedUnit();
+  const st = S.track?.stats;
+  $('dDist').textContent = st ? fmtDist(st.dist) : '–';
+  $('dTime').textContent = st ? fmtDuration((Date.now() - st.start) / 1000) : '–';
+  $('dHead').textContent = S.course != null ? `${cardinal(S.course)} ${Math.round(S.course)}°` : '–';
+  $('dElev').textContent = fmtElev(S.pos?.alt);
+  checkFuel();
+}
+
+// ================================================================
+// Emergency screen
+// ================================================================
+let sosTimer = null;
+function sosMessage() {
+  const p = S.pos;
+  if (!p) return null;
+  const ll = `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`;
+  return `EMERGENCY - SledNav location: ${ll} (±${Math.round(p.acc)} m). Grid ${toMgrs(p.lat, p.lon) || 'n/a'}. Map: https://maps.google.com/?q=${p.lat.toFixed(5)},${p.lon.toFixed(5)}`;
+}
+function renderSos() {
+  const p = S.pos;
+  $('sosWait').classList.toggle('hidden', !!p);
+  $('sosData').classList.toggle('hidden', !p);
+  const text = $('sosText');
+  if (settings.contactPhone) {
+    text.textContent = `💬 Text location to ${settings.contactName || settings.contactPhone}`;
+    const msg = sosMessage();
+    text.href = msg ? `sms:${settings.contactPhone.replace(/[^\d+]/g, '')}${isIOS ? '&' : '?'}body=${encodeURIComponent(msg)}` : '#';
+  } else {
+    text.textContent = '💬 Set an emergency contact';
+    text.href = '#';
+  }
+  if (!p) return;
+  $('sosDD').textContent = `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`;
+  $('sosDMS').textContent = fmtDms(p.lat, p.lon);
+  $('sosGrid').textContent = toMgrs(p.lat, p.lon) || 'n/a';
+  const age = S.lastFix ? Math.max(0, Math.round((Date.now() - S.lastFix.t) / 1000)) : 0;
+  $('sosMeta').textContent = `Accuracy ±${fmtDist(p.acc)}` + (p.alt != null ? ` · Elevation ${fmtElev(p.alt)}` : '') + ` · Fix ${age}s ago`;
+  const truck = getTruck();
+  $('sosTruck').textContent = truck
+    ? `Truck: ${fmtDist(haversine([p.lat, p.lon], [truck.lat, truck.lon]))} ${cardinal(bearing([p.lat, p.lon], [truck.lat, truck.lon]))} of you`
+    : '';
+}
+function openSos() {
+  S.sosOpen = true;
+  $('sos').classList.remove('hidden');
+  startGps();
+  renderSos();
+  sosTimer = setInterval(renderSos, 1000);
+}
+function closeSos() {
+  S.sosOpen = false;
+  $('sos').classList.add('hidden');
+  clearInterval(sosTimer);
+  if (!S.map) stopGps();
+}
+
+// ================================================================
+// Touch lock (glove / pocket protection)
+// ================================================================
+function lockScreen() {
+  $('lock').classList.remove('hidden');
+  $('drawer').classList.remove('open');
+  if (S.pos && S.geo) { S.follow = true; $('btnLocate').classList.add('on'); centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon)); }
+}
+function wireUnlock() {
+  const btn = $('unlock'), fill = $('unlockFill');
+  let timer = null;
+  const cancel = () => { clearTimeout(timer); fill.style.transition = 'none'; fill.style.width = '0'; };
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    fill.style.transition = 'width 1s linear'; fill.style.width = '100%';
+    timer = setTimeout(() => { cancel(); $('lock').classList.add('hidden'); toast('Unlocked'); }, 1000);
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => btn.addEventListener(ev, cancel));
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+// ================================================================
+// Settings & themes
+// ================================================================
+function applyTheme() {
+  document.body.className = `theme-${settings.theme}`;
+  document.querySelector('meta[name=theme-color]').content = settings.theme === 'day' ? '#14213d' : '#000000';
+  S.dirty = true;
+}
+async function openSettings() {
+  const u = isMetric() ? 'km' : 'mi';
+  const range = settings.fuelRange ? Math.round(settings.fuelRange / (isMetric() ? 1000 : 1609.344)) : '';
+  const seg = (name, opts, cur) => `<div class="seg">${opts.map(([v, l]) => `<label><input type="radio" name="${name}" value="${v}" ${v === cur ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>`;
+  const r = await dialog({
+    title: 'Settings',
+    html: `<label>Display</label>${seg('theme', [['day', '☀︎ Day'], ['sun', '◐ Bright sun'], ['night', '☾ Night']], settings.theme)}
+      <label>Units</label>${seg('units', [['imperial', 'mi · mph · ft'], ['metric', 'km · km/h · m']], settings.units)}`,
+    fields: [
+      { name: 'fuel', label: `Full-tank range (${u}). Leave empty to turn off fuel tracking.`, type: 'number', value: range },
+      { name: 'cname', label: 'Emergency contact name', value: settings.contactName },
+      { name: 'cphone', label: 'Emergency contact phone (gets your location by text)', type: 'tel', value: settings.contactPhone },
+    ],
+    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Save', value: 'ok', cls: 'primary' }],
+  });
+  if (r.button !== 'ok') return;
+  const v = r.values;
+  settings.theme = v.theme || settings.theme;
+  settings.units = v.units || settings.units;
+  const newRange = parseFloat(v.fuel) > 0 ? parseFloat(v.fuel) * (settings.units === 'metric' ? 1000 : 1609.344) : 0;
+  if (newRange && !settings.fuelRange) localStorage.setItem(FUEL_KEY, 0); // turning it on = assume a full tank
+  settings.fuelRange = newRange;
+  settings.contactName = v.cname.trim();
+  settings.contactPhone = v.cphone.trim();
+  saveSettings();
+  applyTheme(); updateDash(); updateNav();
+  if (S.sosOpen) renderSos();
+  toast('Settings saved');
+}
+
+// ================================================================
+// "More" menu
+// ================================================================
+async function moreMenu() {
+  const items = [
+    ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
+    ['import', '⬆', 'Import trails'], ['export', '⬇', 'Export'],
+    ['calibrate', '🎯', 'Calibrate'], ['settings', '⚙', 'Settings'],
+  ];
+  const r = await dialog({
+    title: 'More',
+    html: `<div class="menu">${items.map(([v, i, l]) => `<button value="${v}"><span>${i}</span>${l}</button>`).join('')}</div>`,
+    buttons: [{ label: 'Close', value: 'no' }],
+  });
+  switch (r.button) {
+    case 'lock': lockScreen(); break;
+    case 'fit': S.follow = false; $('btnLocate').classList.remove('on'); fitView(); break;
+    case 'import': renderFeatures(); $('drawer').classList.add('open'); break;
+    case 'export': exportFeatures(); break;
+    case 'settings': openSettings(); break;
+    case 'calibrate': calibrateButton(); break;
+  }
+}
+async function calibrateButton() {
+  if (S.mode === 'calibrate') return setMode('view');
+  if (S.geo) {
+    const ok = await confirmDlg('Recalibrate map?', S.map.geoSource === 'manual'
+      ? 'Replace the existing calibration with new control points?'
+      : 'This map already has a georeference from the file. Replace it with your own control points?', 'Recalibrate');
+    if (!ok) return;
+  }
+  setMode('calibrate');
+}
+
+// Low battery warnings (where the browser exposes battery level; iPhone Safari does not)
+async function watchBattery() {
+  const b = await navigator.getBattery?.().catch(() => null);
+  if (!b) return;
+  let warned = 1;
+  const check = () => {
+    if (b.charging) { warned = 1; return; }
+    for (const lvl of [0.2, 0.1]) {
+      if (b.level <= lvl && warned > lvl) { warned = lvl; toast(`🔋 Battery ${Math.round(b.level * 100)}%. Cold drains it fast; keep the phone warm.`, 5000); }
+    }
+  };
+  b.addEventListener('levelchange', check); b.addEventListener('chargingchange', check); check();
 }
 
 // ================================================================
@@ -1123,13 +1521,29 @@ function exportGpx() {
 // ================================================================
 function wire() {
   // iOS greys out files whose type it can't map from `accept` (.kmz, .gpx, .kml…), so let it show everything.
-  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (isIOS) { $('fileInput').removeAttribute('accept'); $('featInput').removeAttribute('accept'); }
   $('fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) handleImport(f); };
-  const unitsBtn = $('btnUnits');
-  const setUnitsLabel = () => (unitsBtn.textContent = metric ? 'km' : 'mi');
-  setUnitsLabel();
-  unitsBtn.onclick = () => { metric = !metric; localStorage.setItem('units', metric ? 'metric' : 'imperial'); setUnitsLabel(); };
+  $('btnSettings').onclick = openSettings;
+  $('btnSosLib').onclick = openSos;
+  $('btnSos').onclick = openSos;
+  $('lockSos').onclick = openSos;
+  $('sosClose').onclick = closeSos;
+  $('sosCopy').onclick = async () => {
+    const msg = sosMessage();
+    if (!msg) return toast('No GPS fix yet');
+    try { await navigator.clipboard.writeText(msg); toast('Copied. Paste it into a message.'); } catch { toast('Copy failed'); }
+  };
+  $('sosText').onclick = (e) => {
+    if (!settings.contactPhone) { e.preventDefault(); openSettings(); }
+    else if (!S.pos) { e.preventDefault(); toast('No GPS fix yet'); }
+  };
+  $('btnTruck').onclick = truckButton;
+  $('btnMore').onclick = moreMenu;
+  $('btnLock').onclick = lockScreen;
+  $('navStop').onclick = stopNav;
+  $('fuel').onclick = fuelButton;
+  wireUnlock();
+  setInterval(() => { if (S.map && S.track) updateDash(); }, 1000);
 
   $('btnBack').onclick = closeMap;
   $('btnFeatures').onclick = () => { renderFeatures(); $('drawer').classList.add('open'); };
@@ -1147,18 +1561,7 @@ function wire() {
   $('btnPin').onclick = addPin;
   $('btnTrack').onclick = toggleTrack;
   $('btnMeasure').onclick = () => setMode(S.mode === 'measure' ? 'view' : 'measure');
-  $('btnExport').onclick = exportFeatures;
   $('featInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importFeatures(f); };
-  $('btnCalibrate').onclick = async () => {
-    if (S.mode === 'calibrate') return setMode('view');
-    if (S.geo) {
-      const ok = await confirmDlg('Recalibrate map?', S.map.geoSource === 'pdf'
-        ? 'This map already has a georeference from the PDF. Replace it with your own control points?'
-        : 'Replace the existing calibration with new control points?', 'Recalibrate');
-      if (!ok) return;
-    }
-    setMode('calibrate');
-  };
 
   $('mUndo').onclick = () => { S.measure.pop(); updateMeasure(); S.dirty = true; };
   $('mClear').onclick = () => { S.measure = []; updateMeasure(); S.dirty = true; };
@@ -1190,7 +1593,9 @@ function wire() {
 // ================================================================
 (async () => {
   await store.open();
+  applyTheme();
   wire();
+  watchBattery();
   renderLibrary();
   requestAnimationFrame(draw);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

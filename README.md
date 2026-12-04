@@ -1,30 +1,43 @@
-# FieldMap
+# SledNav
 
-An offline map app for the field. Import a georeferenced PDF (or any map image), and FieldMap shows
-where you are on it using your device's GPS, with no cell signal needed.
+Offline snowmobile trail maps for your phone. Import your club, park or forest trail map (GeoPDF,
+GeoTIFF or KMZ) and SledNav shows where you are on it with no cell signal. It also tracks your ride
+and fuel, gets you back to the truck, and puts your exact location on screen in an emergency.
 
-## Features
+**Live app:** https://turbo420.github.io/slednav/. Open it in Safari on iPhone and choose
+Share → Add to Home Screen.
 
-- **Map library**: import PDFs or images (JPG/PNG/WebP). Maps are stored on the device in IndexedDB.
-- **Automatic georeferencing** of GeoPDFs that use the ISO 32000 `/VP` → `/Measure /GEO` (`GPTS`/`LPTS`)
-  structure, which is what ArcGIS, QGIS, USGS/USFS and most GIS exporters write.
-- **GeoTIFF maps** (`.tif`/`.tiff`): geographic (lat/lon), Web Mercator and UTM (WGS84, NAD83, NAD27)
-  work offline. Other EPSG projections are looked up once from epsg.io, then remembered. Overviews
-  are used when present. Single-band data such as elevation is shown as a grayscale stretch.
-- **KMZ map overlays**: a `GroundOverlay` with a `LatLonBox` (including rotation) or `gx:LatLonQuad`
-  becomes a map. KMZs split into many tiles (e.g. Garmin Custom Maps) are stitched into one image.
-  Any placemarks in the KMZ are imported too.
-- **Import KML / KMZ / GPX pins and lines** onto an open map (Pins & tracks → Import): points,
-  lines, polygons, `gx:Track`, and GPX waypoints, tracks and routes, keeping KML style colors.
-- **Manual calibration** for any other map: tap 3 or more known points and type their lat/lon, or use your
-  current GPS position. The app shows the fit error.
-- **Live GPS**: blue dot, accuracy circle, heading cone, follow mode, and an "off this map" warning.
-- **Pins** with name, note and color, placed at your location or at the crosshair.
-- **Track recording** with a screen wake lock. Points are filtered by accuracy and minimum spacing.
-- **Measure** distance and area, and save the result as a line.
-- **GPX or KML export** of pins, tracks and lines. **Metric/imperial** toggle.
-- **Works offline**: a service worker caches the app and the PDF renderer, so once a map is imported
-  everything works with no network.
+## Riding features
+
+- **Glove-friendly**: large buttons and toolbar, plus a **touch lock** (🔓) for pockets and bumped
+  gloves. Hold to unlock; SOS stays reachable while locked.
+- **Display themes**: Day, **Bright sun** (high contrast for snow glare) and **Night** (dark,
+  dimmed map that saves battery).
+- **Ride dashboard**: speed, ride distance, ride time, heading and elevation. Stopping a ride shows
+  distance, total and moving time, average and top speed.
+- **Fuel range**: set your full-tank range in Settings. SledNav counts distance since your last
+  fill-up and warns you when the fuel left gets close to the distance back to the truck (or ride
+  start). It allows 30% for winding trails plus a 15% reserve. Tap the fuel bar when you fill up.
+- **Truck pin**: one tap on **Truck** at the trailhead saves it. It shows on every map, and tapping
+  Truck again offers **Navigate back**.
+- **Navigate to any pin**: a big arrow, distance and bearing. The arrow follows your direction of
+  travel when moving, or the phone's compass when stopped.
+- **SOS screen**: large latitude/longitude, degrees-minutes-seconds and the **USNG/MGRS** grid
+  reference that search and rescue uses, plus accuracy, elevation and the direction to your truck.
+  Buttons: **Call 911**, **Text my location** to your emergency contact (a text can get through on
+  one bar when calls can't), and **Copy coordinates**.
+- **Low battery warning** where the browser reports the battery level. iPhone Safari doesn't.
+
+## Map features
+
+- **Map library**, stored on the device: works completely offline once imported.
+- **GeoPDF** (ISO 32000 `/VP` → `/Measure /GEO`), auto-georeferenced.
+- **GeoTIFF**: lat/lon, Web Mercator and UTM (WGS84/NAD83/NAD27) offline; other EPSG codes looked up
+  once from epsg.io.
+- **KMZ overlays**, including rotated overlays and tiled ones such as Garmin Custom Maps, which are
+  stitched together.
+- **Manual calibration** for any other PDF or image (More → Calibrate).
+- **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**, and **export GPX or KML**.
 
 ## Run locally
 
@@ -32,26 +45,30 @@ where you are on it using your device's GPS, with no cell signal needed.
 python -m http.server 8080
 ```
 
-Open http://localhost:8080. To make a test map:
+Open http://localhost:8080. Sample data:
 
 ```powershell
 python tools\make_sample_geopdf.py samples\sample-geo.pdf
 python tools\make_samples.py samples
 ```
 
-The second script writes a UTM GeoTIFF, a two-tile KMZ, a KML and a GPX file.
+## Publish
 
-## Use it on a phone
+GitHub Pages serves the `main` branch. To publish changes:
 
-GPS and offline install need **HTTPS**. Host the folder on any static host (GitHub Pages, Netlify,
-Cloudflare Pages), open it on the phone, then choose "Add to Home Screen" / "Install app".
+```powershell
+git add -A; git commit -m "Describe the change"; git push
+```
 
-## Limits and next steps
+## iPhone notes and limits
 
-- Only page 1 of a multi-page PDF is imported.
-- The map-to-coordinate transform is a best-fit affine. That's accurate for typical quad- or
-  trail-sized maps, but large regional maps in strongly curved projections will drift a little.
-  A projective/polynomial fit, or reading the PDF's projection (proj4), would fix that.
-- GeoTIFFs in a user-defined projection (no EPSG code) fall back to manual calibration. Older TerraGo-only (`/LGIDict`) GeoPDFs fall back to manual calibration.
-- Maps are rendered once to a ≤4096 px image, so extreme zoom is limited. Tiling at import time
-  would allow sharper deep zoom.
+- Rides only record while SledNav is open on screen. iOS pauses web apps when the phone locks.
+  Use the touch lock instead of the power button. A native app wrapper would lift this limit.
+- Compass navigation asks for motion permission the first time you tap Navigate.
+- Only page 1 of a multi-page PDF is imported. Large maps are reduced to 4096 px.
+- The map transform is a best-fit affine, which is accurate for trail-system-sized maps.
+
+## Planned next
+
+Off-trail warnings against imported trail lines, no-go zones (private land, closed areas, thin
+ice), and automatic switching to the next map when you ride off the edge of one.

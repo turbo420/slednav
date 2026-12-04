@@ -1,6 +1,6 @@
 // Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
-const VERSION = 'fieldmap-v2';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg'];
+const VERSION = 'slednav-v3';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'geo-utils.js', 'manifest.webmanifest', 'icon.svg'];
 const CDN = [
   'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs',
   'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs',
@@ -20,7 +20,8 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION) await caches.delete(k);
+    // Only clear this app's own old caches (other apps on the same github.io origin share Cache Storage)
+    for (const k of await caches.keys()) if (k !== VERSION && /^(fieldmap|slednav)-/.test(k)) await caches.delete(k);
     self.clients.claim();
   })());
 });

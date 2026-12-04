@@ -3,8 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#1f3b2d">
-  <title>FieldMap</title>
+  <meta name="theme-color" content="#14213d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SledNav">
+  <title>SledNav</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
@@ -14,17 +17,18 @@
   <!-- ============ Library screen ============ -->
   <section id="library" class="screen active">
     <header class="bar">
-      <h1>FieldMap</h1>
-      <button id="btnUnits" class="ghost" title="Toggle units">km</button>
+      <h1>SledNav</h1>
+      <button id="btnSosLib" class="sos">SOS</button>
+      <button id="btnSettings" class="ghost" title="Settings" aria-label="Settings">&#9881;</button>
     </header>
     <main class="lib-main">
       <label class="import-card">
         <input id="fileInput" type="file" accept=".pdf,application/pdf,.tif,.tiff,image/tiff,.kmz,image/png,image/jpeg,image/webp" hidden>
         <span class="plus">+</span>
-        <span>Import a map<br><small>GeoPDF, GeoTIFF or KMZ overlay, or any PDF / image you calibrate yourself</small></span>
+        <span>Import a trail map<br><small>GeoPDF, GeoTIFF or KMZ overlay, or any PDF / image you calibrate yourself</small></span>
       </label>
       <div id="mapList" class="map-list"></div>
-      <p id="emptyHint" class="hint">No maps yet. Import a map to start. Once imported, it works offline.</p>
+      <p id="emptyHint" class="hint">No maps yet. Import your club or park trail map to start. Once imported, it works with no signal.</p>
     </main>
   </section>
 
@@ -36,18 +40,42 @@
         <h2 id="mapTitle">Map</h2>
         <div id="coordReadout" class="readout">&nbsp;</div>
       </div>
-      <button id="btnFeatures" class="ghost" title="Pins &amp; tracks">&#9776;</button>
+      <button id="btnSos" class="sos">SOS</button>
+      <button id="btnFeatures" class="ghost" title="Pins &amp; rides" aria-label="Pins and rides">&#9776;</button>
     </header>
+
+    <!-- Ride dashboard -->
+    <div id="dash" class="dash">
+      <div class="cell big"><b id="dSpeed">–</b><small id="dSpeedU">km/h</small></div>
+      <div class="cell"><b id="dDist">–</b><small>ride</small></div>
+      <div class="cell"><b id="dTime">–</b><small>time</small></div>
+      <div class="cell"><b id="dHead">–</b><small>heading</small></div>
+      <div class="cell"><b id="dElev">–</b><small>elev</small></div>
+      <button id="fuel" class="fuel hidden" title="Fuel estimate: tap when you fill up">
+        <span class="fuel-bar"><span id="fuelFill"></span></span>
+        <span id="fuelText">Fuel</span>
+      </button>
+    </div>
 
     <div id="stage">
       <canvas id="canvas"></canvas>
       <div id="crosshair" aria-hidden="true"></div>
       <div id="banner" class="banner hidden"></div>
+      <div id="navPanel" class="nav hidden">
+        <div id="navArrow" class="nav-arrow">&#10148;</div>
+        <div class="nav-info">
+          <b id="navDist">–</b>
+          <span id="navName">–</span>
+          <small id="navBearing"></small>
+        </div>
+        <button id="navStop" class="ghost" aria-label="Stop navigating">&times;</button>
+      </div>
       <div id="offMap" class="offmap hidden">You are off this map</div>
       <div class="fab-col">
-        <button id="btnLocate" class="fab" title="Center on my location">&#9678;</button>
-        <button id="btnZoomIn" class="fab" title="Zoom in">+</button>
-        <button id="btnZoomOut" class="fab" title="Zoom out">&minus;</button>
+        <button id="btnLock" class="fab" title="Lock touch" aria-label="Lock touch">&#128275;</button>
+        <button id="btnLocate" class="fab" title="Center on my location" aria-label="Center on me">&#9678;</button>
+        <button id="btnZoomIn" class="fab" title="Zoom in" aria-label="Zoom in">+</button>
+        <button id="btnZoomOut" class="fab" title="Zoom out" aria-label="Zoom out">&minus;</button>
       </div>
       <div id="measurePanel" class="panel hidden">
         <div id="measureText">Tap the map to add points</div>
@@ -70,25 +98,57 @@
 
     <nav class="toolbar">
       <button id="btnPin"><span>&#128205;</span>Pin</button>
-      <button id="btnTrack"><span>&#9210;</span><b id="trackLabel">Track</b></button>
+      <button id="btnTrack"><span>&#9210;</span><b id="trackLabel">Ride</b></button>
+      <button id="btnTruck"><span>&#128763;</span>Truck</button>
       <button id="btnMeasure"><span>&#128207;</span>Measure</button>
-      <button id="btnCalibrate"><span>&#127919;</span>Calibrate</button>
-      <button id="btnExport"><span>&#11015;</span>Export</button>
+      <button id="btnMore"><span>&#8943;</span>More</button>
     </nav>
+
+    <!-- Touch lock -->
+    <div id="lock" class="lock hidden">
+      <button id="lockSos" class="sos lock-sos">SOS</button>
+      <button id="unlock" class="unlock">&#128274; Hold to unlock<span id="unlockFill"></span></button>
+    </div>
   </section>
 
   <!-- ============ Feature drawer ============ -->
   <aside id="drawer" class="drawer">
     <header class="bar">
-      <h2>Pins &amp; tracks</h2>
-      <button id="drawerClose" class="ghost">&times;</button>
+      <h2>Pins &amp; rides</h2>
+      <button id="drawerClose" class="ghost" aria-label="Close">&times;</button>
     </header>
     <label class="drawer-import">
       <input id="featInput" type="file" accept=".kml,.kmz,.gpx,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/gpx+xml" hidden>
-      &#11014; Import KML / KMZ / GPX
+      &#11014; Import trails (KML / KMZ / GPX)
     </label>
     <div id="featureList" class="feature-list"></div>
   </aside>
+
+  <!-- ============ Emergency screen ============ -->
+  <section id="sos" class="sos-screen hidden" aria-label="Emergency location">
+    <header class="sos-head">
+      <h2>Emergency location</h2>
+      <button id="sosClose" class="ghost" aria-label="Close">&times;</button>
+    </header>
+    <div class="sos-body">
+      <div id="sosWait" class="sos-wait">Getting GPS fix…</div>
+      <div id="sosData" class="hidden">
+        <div class="sos-label">Latitude, Longitude</div>
+        <div id="sosDD" class="sos-big"></div>
+        <div id="sosDMS" class="sos-mid"></div>
+        <div class="sos-label">USNG / MGRS grid</div>
+        <div id="sosGrid" class="sos-big"></div>
+        <div id="sosMeta" class="sos-meta"></div>
+        <div id="sosTruck" class="sos-meta"></div>
+      </div>
+      <div class="sos-actions">
+        <a id="sosCall" class="sos-btn call" href="tel:911">&#128222; Call 911</a>
+        <a id="sosText" class="sos-btn">&#128172; Text my location</a>
+        <button id="sosCopy" class="sos-btn">&#128203; Copy coordinates</button>
+      </div>
+      <p class="sos-note">Read the grid reference or the coordinates to the dispatcher. A text message can get through on one bar of signal when calls and data can't.</p>
+    </div>
+  </section>
 
   <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
   <div id="toast" class="toast"></div>
