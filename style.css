@@ -130,6 +130,7 @@ body.theme-night #stage { background: #0b0b0f; }
 
 /* touch lock */
 .lock { position: absolute; inset: 0; z-index: 5; display: flex; align-items: flex-end; justify-content: center; padding-bottom: calc(1.2rem + env(safe-area-inset-bottom)); touch-action: none; }
+body.locked #btnSos { visibility: hidden; } /* the lock layer has its own SOS button */
 .lock-sos { position: absolute; top: calc(.5rem + env(safe-area-inset-top)); right: .7rem; min-height: 48px; font-size: 1.1rem; }
 .unlock { position: relative; overflow: hidden; background: #000c; color: #fff; font-size: 1.1rem; padding: 1rem 1.6rem; border-radius: 99px; min-height: 64px; }
 .unlock span { position: absolute; left: 0; bottom: 0; height: 4px; width: 0; background: var(--accent); }

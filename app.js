@@ -1414,6 +1414,7 @@ function closeSos() {
 // ================================================================
 function lockScreen() {
   $('lock').classList.remove('hidden');
+  document.body.classList.add('locked');
   $('drawer').classList.remove('open');
   if (S.pos && S.geo) { S.follow = true; $('btnLocate').classList.add('on'); centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon)); }
 }
@@ -1424,7 +1425,7 @@ function wireUnlock() {
   btn.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     fill.style.transition = 'width 1s linear'; fill.style.width = '100%';
-    timer = setTimeout(() => { cancel(); $('lock').classList.add('hidden'); toast('Unlocked'); }, 1000);
+    timer = setTimeout(() => { cancel(); $('lock').classList.add('hidden'); document.body.classList.remove('locked'); toast('Unlocked'); }, 1000);
   });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => btn.addEventListener(ev, cancel));
   btn.addEventListener('contextmenu', (e) => e.preventDefault());
