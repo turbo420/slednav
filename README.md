@@ -2,7 +2,7 @@
 
 Offline snowmobile trail maps for your phone. Import your club, park or forest trail map (GeoPDF,
 GeoTIFF or KMZ) and SledNav shows where you are on it with no cell signal. It also tracks your ride
-and fuel, gets you back to the truck, and puts your exact location on screen in an emergency.
+and fuel, gets you back to where you unloaded your sled, and puts your exact location on screen in an emergency.
 
 **Live app:** https://turbo420.github.io/slednav/. Open it in Safari on iPhone and choose
 Share → Add to Home Screen.
@@ -16,14 +16,14 @@ Share → Add to Home Screen.
 - **Ride dashboard**: speed, ride distance, ride time, heading and elevation. Stopping a ride shows
   distance, total and moving time, average and top speed.
 - **Fuel range**: set your full-tank range in Settings. SledNav counts distance since your last
-  fill-up and warns you when the fuel left gets close to the distance back to the truck (or ride
+  fill-up and warns you when the fuel left gets close to the distance back to your sled spot (or ride
   start). It allows 30% for winding trails plus a 15% reserve. Tap the fuel bar when you fill up.
-- **Truck pin**: one tap on **Truck** at the trailhead saves it. It shows on every map, and tapping
-  Truck again offers **Navigate back**.
+- **Sled spot**: one tap on **Sled** at the trailhead saves where you unloaded. It shows on every map
+  as a snowmobile marker, and tapping Sled again offers **Navigate back**.
 - **Navigate to any pin**: a big arrow, distance and bearing. The arrow follows your direction of
   travel when moving, or the phone's compass when stopped.
 - **SOS screen**: large latitude/longitude, degrees-minutes-seconds and the **USNG/MGRS** grid
-  reference that search and rescue uses, plus accuracy, elevation and the direction to your truck.
+  reference that search and rescue uses, plus accuracy, elevation and the direction to your sled spot.
   Buttons: **Call 911**, **Text my location** to your emergency contact (a text can get through on
   one bar when calls can't), and **Copy coordinates**.
 - **Low battery warning** where the browser reports the battery level. iPhone Safari doesn't.

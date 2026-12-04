@@ -889,7 +889,7 @@ function drawTruck([x, y]) {
   ctx.fillStyle = '#fff'; ctx.strokeStyle = '#ff6b1a'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.roundRect(x - 22, y - 16, 44, 32, 9); ctx.fill(); ctx.stroke();
   if (sledImg.complete && sledImg.naturalWidth) ctx.drawImage(sledImg, x - 19, y - 12, 38, 24);
-  if (S.view.s > 0.1) label([x + 25, y], 'Truck');
+  if (S.view.s > 0.1) label([x + 25, y], 'Sled');
 }
 function label([x, y], text) {
   ctx.font = '600 12px system-ui, sans-serif';
@@ -1258,21 +1258,21 @@ async function truckButton() {
     if (!S.pos) return toast('Waiting for GPS fix…');
     localStorage.setItem(TRUCK_KEY, JSON.stringify({ lat: S.pos.lat, lon: S.pos.lon, t: Date.now() }));
     S.dirty = true;
-    return toast('Truck saved here. Tap Truck again to navigate back.', 3500);
+    return toast('Sled spot saved here. Tap Sled again to navigate back.', 3500);
   }
   const away = S.pos ? ` · ${fmtDist(haversine([S.pos.lat, S.pos.lon], [truck.lat, truck.lon]))} away` : '';
   const r = await dialog({
-    title: 'Truck',
+    title: 'Sled',
     html: `<p><small>Saved ${new Date(truck.t).toLocaleString()}${away}</small></p>`,
-    buttons: [{ label: 'Remove', value: 'del', cls: 'danger' }, { label: 'Move truck here', value: 'move' }, { label: 'Cancel', value: 'no' }, { label: 'Navigate back', value: 'nav', cls: 'primary' }],
+    buttons: [{ label: 'Remove', value: 'del', cls: 'danger' }, { label: 'Move sled spot here', value: 'move' }, { label: 'Cancel', value: 'no' }, { label: 'Navigate back', value: 'nav', cls: 'primary' }],
   });
-  if (r.button === 'nav') startNav({ name: 'Truck', lat: truck.lat, lon: truck.lon, truck: true });
+  if (r.button === 'nav') startNav({ name: 'Sled', lat: truck.lat, lon: truck.lon, truck: true });
   if (r.button === 'move') {
     if (!S.pos) return toast('Waiting for GPS fix…');
     localStorage.setItem(TRUCK_KEY, JSON.stringify({ lat: S.pos.lat, lon: S.pos.lon, t: Date.now() }));
-    toast('Truck moved to your location');
+    toast('Sled spot moved to your location');
   }
-  if (r.button === 'del' && await confirmDlg('Remove truck?', 'Remove the saved truck location?', 'Remove')) {
+  if (r.button === 'del' && await confirmDlg('Remove sled spot?', 'Remove the saved sled location?', 'Remove')) {
     localStorage.removeItem(TRUCK_KEY);
     if (S.nav?.truck) stopNav();
   }
@@ -1342,7 +1342,7 @@ function checkFuel() {
   const home = truck ? [truck.lat, truck.lon] : S.track?.coords[0];
   const back = home && S.pos ? haversine([S.pos.lat, S.pos.lon], home) * 1.3 : null;
   const low = back != null ? left < back + settings.fuelRange * 0.15 : pct < 25;
-  $('fuelText').textContent = `⛽ ~${fmtDist(left)} left` + (back != null ? ` · ${truck ? 'truck' : 'start'} ~${fmtDist(back)}` : '');
+  $('fuelText').textContent = `⛽ ~${fmtDist(left)} left` + (back != null ? ` · ${truck ? 'sled' : 'start'} ~${fmtDist(back)}` : '');
   el.classList.toggle('low', low);
   if (low) showBanner(`⛽ Fuel: turn back soon. About ${fmtDist(left)} left` + (back != null ? `, ${fmtDist(back)} to get back.` : '.'), true);
   if (low && !S.fuelLow) navigator.vibrate?.([300, 150, 300]);
@@ -1406,7 +1406,7 @@ function renderSos() {
   $('sosMeta').textContent = `Accuracy ±${fmtDist(p.acc)}` + (p.alt != null ? ` · Elevation ${fmtElev(p.alt)}` : '') + ` · Fix ${age}s ago`;
   const truck = getTruck();
   $('sosTruck').textContent = truck
-    ? `Truck: ${fmtDist(haversine([p.lat, p.lon], [truck.lat, truck.lon]))} ${cardinal(bearing([p.lat, p.lon], [truck.lat, truck.lon]))} of you`
+    ? `Sled: ${fmtDist(haversine([p.lat, p.lon], [truck.lat, truck.lon]))} ${cardinal(bearing([p.lat, p.lon], [truck.lat, truck.lon]))} of you`
     : '';
 }
 function openSos() {
