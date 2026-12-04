@@ -843,12 +843,7 @@ function draw() {
     const accR = S.pos.acc * g.pxPerMeter(S.pos.lat, S.pos.lon) * S.view.s;
     ctx.fillStyle = '#2b7de022'; ctx.strokeStyle = '#2b7de066'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(x, y, Math.max(accR, 0), 0, 7); ctx.fill(); ctx.stroke();
-    if (S.pos.heading != null && !isNaN(S.pos.heading)) {
-      const h = rad(S.pos.heading) - Math.PI / 2;
-      ctx.fillStyle = '#2b7de0aa';
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, 30, h - 0.4, h + 0.4); ctx.closePath(); ctx.fill();
-    }
-    dot([x, y], 8, '#2b7de0', '#fff', 3);
+    drawMe(x, y, myHeading());
     const off = px < 0 || py < 0 || px > S.map.width || py > S.map.height;
     $('offMap').classList.toggle('hidden', !off);
   } else $('offMap').classList.add('hidden');
@@ -892,6 +887,56 @@ const sledSvg = (disc, sled) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox
 const sledImg = new Image();
 sledImg.onload = () => { S.dirty = true; };
 sledImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sledSvg('#ff6b1a', '#ffffff'));
+
+/** Which way the "you are here" sled points: travel direction when moving, else compass, else last course. */
+function myHeading() {
+  if ((S.speed ?? 0) > 2 && S.course != null) return S.course;
+  return S.compass ?? S.course ?? 0;
+}
+
+/** "You are here": a top-down snowmobile (blue, so it never looks like the orange Sled-spot badge). */
+function drawMe(x, y, headingDeg) {
+  const BLUE = '#2b7de0', DARK = '#13294b', GLASS = '#cfe6ff';
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rad(headingDeg));
+  ctx.lineJoin = ctx.lineCap = 'round';
+  // white backing so it reads on any map
+  ctx.shadowColor = '#0007'; ctx.shadowBlur = 5;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.roundRect(-15, -23, 30, 44, 10); ctx.fill();
+  ctx.shadowBlur = 0;
+  // skis + spindles
+  ctx.fillStyle = DARK;
+  ctx.beginPath(); ctx.roundRect(-12.5, -21, 3.4, 17, 1.7); ctx.roundRect(9.1, -21, 3.4, 17, 1.7); ctx.fill();
+  ctx.strokeStyle = DARK; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-9.5, -9); ctx.lineTo(-6, -7); ctx.moveTo(9.5, -9); ctx.lineTo(6, -7); ctx.stroke();
+  // track
+  ctx.beginPath(); ctx.roundRect(-5.5, 9, 11, 11, 2); ctx.fill();
+  ctx.strokeStyle = '#ffffff88'; ctx.lineWidth = 1;
+  ctx.beginPath(); for (const ty of [12, 15, 18]) { ctx.moveTo(-4, ty); ctx.lineTo(4, ty); } ctx.stroke();
+  // body / hood
+  ctx.fillStyle = BLUE;
+  ctx.beginPath();
+  ctx.moveTo(0, -18);
+  ctx.quadraticCurveTo(7.5, -15, 8, -3);
+  ctx.lineTo(8, 9); ctx.quadraticCurveTo(8, 11, 6, 11);
+  ctx.lineTo(-6, 11); ctx.quadraticCurveTo(-8, 11, -8, 9);
+  ctx.lineTo(-8, -3);
+  ctx.quadraticCurveTo(-7.5, -15, 0, -18);
+  ctx.closePath(); ctx.fill();
+  // windshield, handlebar, seat
+  ctx.fillStyle = GLASS;
+  ctx.beginPath(); ctx.moveTo(-6, -4); ctx.quadraticCurveTo(0, -9, 6, -4); ctx.lineTo(6, -2); ctx.lineTo(-6, -2); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = DARK; ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.moveTo(-9.5, -0.5); ctx.lineTo(9.5, -0.5); ctx.stroke();
+  ctx.fillStyle = DARK;
+  ctx.beginPath(); ctx.roundRect(-3.6, 1.5, 7.2, 9, 3.2); ctx.fill();
+  // headlight
+  ctx.fillStyle = '#fff6c2';
+  ctx.beginPath(); ctx.arc(0, -14.5, 1.8, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
 
 function drawTruck([x, y]) {
   // white ring + soft shadow so the badge stands out on any map
@@ -1477,6 +1522,7 @@ async function enableCompass() {
   const handler = (e) => {
     const h = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? (360 - e.alpha) % 360 : null);
     if (h == null) return;
+    if (S.compass == null || Math.abs(((h - S.compass + 540) % 360) - 180) > 2) S.dirty = true; // redraw the sled when you turn
     S.compass = h;
     const now = Date.now();
     if (now - navThrottle > 200) { navThrottle = now; updateNav(); }
@@ -1911,6 +1957,7 @@ function wire() {
   $('btnFeatures').onclick = () => { renderFeatures(); $('drawer').classList.add('open'); };
   $('drawerClose').onclick = () => $('drawer').classList.remove('open');
   $('btnLocate').onclick = () => {
+    enableCompass(); // from a tap, so iPhone can ask; lets the sled point the way you face when stopped
     if (!S.geo) return toast('Calibrate this map first');
     if (!S.pos) return toast('Waiting for GPS fix…');
     S.follow = true; $('btnLocate').classList.add('on');
