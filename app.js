@@ -868,14 +868,28 @@ function drawPin([x, y], color, name) {
   dot([x, y - 22], 4, '#fff', '#fff', 0);
   if (name && S.view.s > 0.15) label([x + 13, y - 22], name);
 }
+// Snowmobile icon (side view, facing left). `dark` colours the ski, track and seat.
+const sledSvg = (dark) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40" width="64" height="40" aria-hidden="true">
+  <path d="M30 37 H9 Q3 37 3 32" fill="none" stroke="${dark}" stroke-width="3" stroke-linecap="round"/>
+  <path d="M15 26 L17 37" stroke="${dark}" stroke-width="3" stroke-linecap="round"/>
+  <rect x="25" y="26" width="36" height="10" rx="5" fill="${dark}"/>
+  <circle cx="30.5" cy="31" r="2.3" fill="#9aa4b2"/><circle cx="38.5" cy="31" r="2.3" fill="#9aa4b2"/>
+  <circle cx="46.5" cy="31" r="2.3" fill="#9aa4b2"/><circle cx="55.5" cy="31" r="2.3" fill="#9aa4b2"/>
+  <path d="M5 24 Q6 17 16 15 L24 14 L32 16 L46 17 L60 19 L61 26 L9 27 Q5 27 5 24 Z" fill="#ff6b1a"/>
+  <path d="M7 23 L28 23" stroke="#fff" stroke-width="1.6" opacity=".8"/>
+  <path d="M20 15 L25 5 L30 6 L28 15 Z" fill="#9fd3ff"/>
+  <path d="M29 9 L35 7" stroke="${dark}" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M33 16 Q35 12 45 12.5 L58 15 L59 18.5 L33 17.5 Z" fill="${dark}"/>
+</svg>`;
+const sledImg = new Image();
+sledImg.onload = () => { S.dirty = true; };
+sledImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sledSvg('#1d2433'));
+
 function drawTruck([x, y]) {
-  ctx.fillStyle = '#ff6b1a'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.roundRect(x - 17, y - 17, 34, 34, 8); ctx.fill(); ctx.stroke();
-  ctx.font = '20px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('🛻', x, y + 1);
-  ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
-  if (S.view.s > 0.1) label([x + 20, y], 'Truck');
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#ff6b1a'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.roundRect(x - 22, y - 16, 44, 32, 9); ctx.fill(); ctx.stroke();
+  if (sledImg.complete && sledImg.naturalWidth) ctx.drawImage(sledImg, x - 19, y - 12, 38, 24);
+  if (S.view.s > 0.1) label([x + 25, y], 'Truck');
 }
 function label([x, y], text) {
   ctx.font = '600 12px system-ui, sans-serif';
@@ -1244,11 +1258,11 @@ async function truckButton() {
     if (!S.pos) return toast('Waiting for GPS fix…');
     localStorage.setItem(TRUCK_KEY, JSON.stringify({ lat: S.pos.lat, lon: S.pos.lon, t: Date.now() }));
     S.dirty = true;
-    return toast('🛻 Truck saved here. Tap Truck again to navigate back.', 3500);
+    return toast('Truck saved here. Tap Truck again to navigate back.', 3500);
   }
   const away = S.pos ? ` · ${fmtDist(haversine([S.pos.lat, S.pos.lon], [truck.lat, truck.lon]))} away` : '';
   const r = await dialog({
-    title: '🛻 Truck',
+    title: 'Truck',
     html: `<p><small>Saved ${new Date(truck.t).toLocaleString()}${away}</small></p>`,
     buttons: [{ label: 'Remove', value: 'del', cls: 'danger' }, { label: 'Move truck here', value: 'move' }, { label: 'Cancel', value: 'no' }, { label: 'Navigate back', value: 'nav', cls: 'primary' }],
   });
@@ -1539,6 +1553,7 @@ function wire() {
     else if (!S.pos) { e.preventDefault(); toast('No GPS fix yet'); }
   };
   $('btnTruck').onclick = truckButton;
+  $('btnTruck').querySelector('span').innerHTML = sledSvg('currentColor');
   $('btnMore').onclick = moreMenu;
   $('btnLock').onclick = lockScreen;
   $('navStop').onclick = stopNav;
