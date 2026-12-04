@@ -21,7 +21,7 @@ Share → Add to Home Screen.
 - **Sled spot**: one tap on **Sled** at the trailhead saves where you unloaded. It shows on every map
   as a snowmobile marker, and tapping Sled again offers **Navigate back**.
 - **You-are-here sled**: your position shows as a blue top-down snowmobile that turns to point the way
-  you're riding, or the way the phone faces when you're stopped (tap ◎ to turn on the compass).
+  you're riding, or the way the phone faces when you're stopped (tap ◎ to turn on the compass). Prefer the classic blue dot? Settings → My location marker.
 - **Navigate to any pin**: a big arrow, distance and bearing. The arrow follows your direction of
   travel when moving, or the phone's compass when stopped.
 - **Meet-up pins** (More → Meet-up, or 👥 on the library screen): share your location, the

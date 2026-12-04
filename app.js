@@ -58,6 +58,7 @@ const settings = {
   units: localStorage.getItem('units') || 'imperial',
   fuelRange: 0,                                    // metres on a full tank, 0 = off
   contactName: '', contactPhone: '',
+  marker: 'sled',                                  // sled | dot (you-are-here marker)
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'),
 };
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -843,7 +844,7 @@ function draw() {
     const accR = S.pos.acc * g.pxPerMeter(S.pos.lat, S.pos.lon) * S.view.s;
     ctx.fillStyle = '#2b7de022'; ctx.strokeStyle = '#2b7de066'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(x, y, Math.max(accR, 0), 0, 7); ctx.fill(); ctx.stroke();
-    drawMe(x, y, myHeading());
+    if (settings.marker === 'dot') drawDot(x, y, myHeading()); else drawMe(x, y, myHeading());
     const off = px < 0 || py < 0 || px > S.map.width || py > S.map.height;
     $('offMap').classList.toggle('hidden', !off);
   } else $('offMap').classList.add('hidden');
@@ -895,6 +896,18 @@ function myHeading() {
 }
 
 /** "You are here": a top-down snowmobile (blue, so it never looks like the orange Sled-spot badge). */
+// Classic blue dot with a faint direction cone
+function drawDot(x, y, headingDeg) {
+  if (S.course != null || S.compass != null) {
+    const a = (headingDeg - 90) * Math.PI / 180;
+    ctx.fillStyle = '#2b7de055';
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, 34, a - 0.45, a + 0.45); ctx.closePath(); ctx.fill();
+  }
+  ctx.save(); ctx.shadowColor = '#0006'; ctx.shadowBlur = 4;
+  ctx.fillStyle = '#2b7de0'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
 function drawMe(x, y, headingDeg) {
   const BLUE = '#2b7de0', DARK = '#13294b', GLASS = '#cfe6ff';
   ctx.save();
@@ -1690,6 +1703,7 @@ async function openSettings() {
   const r = await dialog({
     title: 'Settings',
     html: `<label>Display</label>${seg('theme', [['day', '☀︎ Day'], ['sun', '◐ Bright sun'], ['night', '☾ Night']], settings.theme)}
+      <label>My location marker</label>${seg('marker', [['sled', 'Snowmobile'], ['dot', 'Blue dot']], settings.marker)}
       <label>Units</label>${seg('units', [['imperial', 'mi · mph · ft'], ['metric', 'km · km/h · m']], settings.units)}`,
     fields: [
       { name: 'fuel', label: `Full-tank range (${u}). Leave empty to turn off fuel tracking.`, type: 'number', value: range },
@@ -1702,13 +1716,14 @@ async function openSettings() {
   const v = r.values;
   settings.theme = v.theme || settings.theme;
   settings.units = v.units || settings.units;
+  settings.marker = v.marker || settings.marker;
   const newRange = parseFloat(v.fuel) > 0 ? parseFloat(v.fuel) * (settings.units === 'metric' ? 1000 : 1609.344) : 0;
   if (newRange && !settings.fuelRange) localStorage.setItem(FUEL_KEY, 0); // turning it on = assume a full tank
   settings.fuelRange = newRange;
   settings.contactName = v.cname.trim();
   settings.contactPhone = v.cphone.trim();
   saveSettings();
-  applyTheme(); updateDash(); updateNav();
+  applyTheme(); updateDash(); updateNav(); S.dirty = true;
   if (S.sosOpen) renderSos();
   toast('Settings saved');
 }
