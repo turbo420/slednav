@@ -823,6 +823,7 @@ function draw() {
   // Truck and navigation target
   const truck = getTruck();
   if (g && truck) drawTruck(llToScreen([truck.lat, truck.lon]));
+  if (g) for (const m of getMeetups()) drawPin(llToScreen([m.lat, m.lon]), MEETUP_COLOR, `👥 ${m.name}`);
   if (g && S.nav && S.pos) {
     drawLine([llToScreen([S.pos.lat, S.pos.lon]), llToScreen([S.nav.lat, S.nav.lon])], '#ff6b1a', 3, [10, 8]);
     if (!(truck && S.nav.truck)) dot(llToScreen([S.nav.lat, S.nav.lon]), 9, '#ff6b1a', '#fff', 3);
@@ -970,6 +971,13 @@ function onTap(sx, sy) {
       return Math.hypot(x - sx, y - 22 - sy) < 18;
     });
     if (hit) editFeature(hit);
+    else {
+      const mu = getMeetups().find((m) => {
+        const [x, y] = toScreen(...S.geo.toPx(m.lat, m.lon));
+        return Math.hypot(x - sx, y - 22 - sy) < 18;
+      });
+      if (mu) meetupDialog(mu);
+    }
   }
   S.dirty = true;
 }
@@ -1050,7 +1058,7 @@ async function editFeature(f) {
     ? `<p><small>${fmtLL(...f.coords[0])}${S.pos ? ' · ' + fmtDist(haversine([S.pos.lat, S.pos.lon], f.coords[0])) + ' away' : ''}</small></p>`
     : `<p><small>${f.coords.length} points · ${fmtDist(pathLength(f.coords))}${f.stats ? ` · ${fmtDuration((f.stats.end - f.stats.start) / 1000)} · max ${fmtSpeed(f.stats.maxSpeed)} ${speedUnit()}` : ''}</small></p>`;
   const btns = [{ label: 'Delete', value: 'del', cls: 'danger' }, { label: 'Go to', value: 'go' }, { label: 'Cancel', value: 'no' }, { label: 'Save', value: 'ok', cls: 'primary' }];
-  if (f.type === 'pin') btns.splice(1, 0, { label: 'Navigate', value: 'nav' });
+  if (f.type === 'pin') btns.splice(1, 0, { label: 'Navigate', value: 'nav' }, { label: 'Share', value: 'share' });
   const r = await dialog({
     title: f.type === 'pin' ? 'Pin' : f.type === 'track' ? 'Ride' : 'Line',
     html: info + `<p>${COLORS.map((c) => `<label style="display:inline-block;margin-right:.4rem"><input type="radio" name="color" value="${c}" ${c === f.color ? 'checked' : ''} style="width:auto"> <span style="color:${c}">●</span></label>`).join('')}</p>`,
@@ -1061,6 +1069,7 @@ async function editFeature(f) {
     $('drawer').classList.remove('open');
     return startNav({ name: f.name, lat: f.coords[0][0], lon: f.coords[0][1] });
   }
+  if (r.button === 'share') return shareMeetup({ name: f.name, lat: f.coords[0][0], lon: f.coords[0][1] });
   if (r.button === 'del') {
     if (await confirmDlg('Delete?', `Delete "${f.name}"?`)) S.map.features = S.map.features.filter((x) => x !== f);
   } else if (r.button === 'ok') {
@@ -1074,14 +1083,23 @@ async function editFeature(f) {
 
 function renderFeatures() {
   const fs = S.map?.features || [];
-  $('featureList').innerHTML = fs.length ? fs.map((f) => `
+  const mus = getMeetups();
+  const muHtml = mus.length ? `<b class="list-head">👥 Meet-ups (on every map)</b>` + mus.map((m) => `
+    <div class="feature" data-mu="${m.id}">
+      <span class="dot" style="background:${MEETUP_COLOR}"></span>
+      <div class="info"><b>${esc(m.name)}</b>
+        <small>${S.pos ? fmtDist(haversine([S.pos.lat, S.pos.lon], [m.lat, m.lon])) + ' away · ' : ''}${fmtLL(m.lat, m.lon)}</small></div>
+    </div>`).join('') + `<b class="list-head">On this map</b>` : '';
+  $('featureList').innerHTML = muHtml + (fs.length ? fs.map((f) => `
     <div class="feature" data-id="${f.id}">
       <span class="dot" style="background:${f.color}"></span>
       <div class="info"><b>${f.type === 'pin' ? '📍' : '〰'} ${esc(f.name)}</b>
         <small>${f.type === 'pin' ? fmtLL(...f.coords[0]) : fmtDist(pathLength(f.coords))}</small></div>
-    </div>`).join('') : '<p class="hint">No pins or tracks on this map yet.</p>';
+    </div>`).join('') : '<p class="hint">No pins or rides on this map yet.</p>');
   $('featureList').querySelectorAll('.feature').forEach((el) => {
-    el.querySelector('.info').onclick = () => editFeature(fs.find((f) => f.id === el.dataset.id));
+    el.querySelector('.info').onclick = el.dataset.mu
+      ? () => meetupDialog(mus.find((m) => m.id === el.dataset.mu))
+      : () => editFeature(fs.find((f) => f.id === el.dataset.id));
   });
 }
 
@@ -1277,6 +1295,161 @@ async function truckButton() {
     if (S.nav?.truck) stopNav();
   }
   S.dirty = true;
+}
+
+// ================================================================
+// Meet-up pins: shared by text link, no server. Shown on every map.
+// Link: <app url>#pin=<lat>,<lon>,<url-encoded name>  (the #fragment never reaches any server)
+// ================================================================
+const MEETUP_KEY = 'slednav:meetups';
+const MEETUP_COLOR = '#7b2ff7';
+const getMeetups = () => JSON.parse(localStorage.getItem(MEETUP_KEY) || '[]');
+const setMeetups = (list) => { localStorage.setItem(MEETUP_KEY, JSON.stringify(list)); S.dirty = true; };
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const appUrl = () => location.origin + location.pathname;
+const meetupLink = (m) => `${appUrl()}#pin=${m.lat.toFixed(5)},${m.lon.toFixed(5)},${encodeURIComponent(m.name)}`;
+
+/** Find a meet-up in a link, a pasted message, or plain "lat, lon" text. */
+function parseMeetup(text) {
+  if (!text) return null;
+  let lat, lon, name = 'Meet-up';
+  const link = text.match(/#pin=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(?:,([^\s]*))?/);
+  if (link) {
+    lat = +link[1]; lon = +link[2];
+    if (link[3]) { try { name = decodeURIComponent(link[3]).trim() || name; } catch { /* keep default */ } }
+  } else {
+    const ll = text.match(/(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/);
+    if (!ll) return null;
+    lat = +ll[1]; lon = +ll[2];
+    const first = text.match(/Meet up:\s*(.+)/i);
+    if (first) name = first[1].trim();
+  }
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return null;
+  return { name: name.slice(0, 60), lat, lon };
+}
+
+function addMeetup(m) {
+  const list = getMeetups();
+  const dup = list.find((x) => x.name === m.name && haversine([x.lat, x.lon], [m.lat, m.lon]) < 5);
+  if (dup) return dup;
+  const item = { id: uid(), name: m.name, lat: m.lat, lon: m.lon, t: Date.now() };
+  setMeetups([item, ...list]);
+  return item;
+}
+
+/** Most recent imported map whose area contains the point (the open map wins if it does). */
+async function findCoveringMap(lat, lon) {
+  const inside = (m) => {
+    const g = buildGeo(m.geoPoints);
+    if (!g) return false;
+    const [x, y] = g.toPx(lat, lon);
+    return x >= 0 && y >= 0 && x <= m.width && y <= m.height;
+  };
+  if (S.map && inside(S.map)) return S.map;
+  return (await store.allMaps()).sort((a, b) => b.created - a.created).find(inside) || null;
+}
+
+async function goToMeetup(m, navigate) {
+  const map = await findCoveringMap(m.lat, m.lon);
+  if (!map) return toast('None of your maps cover this spot yet', 3500);
+  if (S.map?.id !== map.id) { if (S.map) await closeMap(); await openMap(map); }
+  S.follow = false; $('btnLocate').classList.remove('on');
+  centerOn(...S.geo.toPx(m.lat, m.lon));
+  if (navigate) startNav({ name: m.name, lat: m.lat, lon: m.lon });
+}
+
+async function shareMeetup(m) {
+  const grid = toMgrs(m.lat, m.lon);
+  const text = `Meet up: ${m.name}\n${m.lat.toFixed(5)}, ${m.lon.toFixed(5)}${grid ? ` (grid ${grid})` : ''}\nOpen in SledNav: ${meetupLink(m)}`;
+  if (navigator.share) {
+    try { await navigator.share({ title: `Meet up: ${m.name}`, text }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const r = await dialog({
+    title: 'Share meet-up',
+    html: `<p><small>Send this to your group. When they tap the link it opens in SledNav.</small></p><p style="white-space:pre-wrap;user-select:all">${esc(text)}</p>`,
+    buttons: [{ label: 'Close', value: 'no' }, { label: 'Copy', value: 'copy' }, { label: 'Text it', value: 'sms', cls: 'primary' }],
+  });
+  if (r.button === 'copy') { try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Copy failed'); } }
+  if (r.button === 'sms') location.href = `sms:${isIOS ? '&' : '?'}body=${encodeURIComponent(text)}`;
+}
+
+/** Meet-up menu: share my spot / the crosshair spot, or add one a friend sent. */
+async function meetupMenu() {
+  const hasMap = !!S.geo;
+  const btns = [{ label: 'Cancel', value: 'no' }, { label: 'Paste from a friend', value: 'paste' }];
+  if (hasMap) btns.push({ label: 'Crosshair spot', value: 'center' });
+  if (S.pos) btns.push({ label: 'My location', value: 'gps', cls: 'primary' });
+  const r = await dialog({
+    title: '👥 Meet-up',
+    html: '<p><small>Share a spot with your group by text, or add one someone sent you. Shared spots show on every map.</small></p>',
+    fields: [{ name: 'name', label: 'Name for the spot you share', value: 'Meet here' }],
+    buttons: btns,
+  });
+  if (r.button === 'paste') return pasteMeetup();
+  if (r.button !== 'gps' && r.button !== 'center') return;
+  const [lat, lon] = r.button === 'gps' ? [S.pos.lat, S.pos.lon] : S.geo.toLL(...center());
+  const m = addMeetup({ name: r.values.name.trim() || 'Meet here', lat, lon });
+  shareMeetup(m);
+}
+
+async function pasteMeetup() {
+  let clip = '';
+  try { clip = (await navigator.clipboard.readText()) || ''; } catch { /* permission denied or unsupported */ }
+  const r = await dialog({
+    title: 'Add a meet-up',
+    html: '<p><small>Paste the message or link a friend sent you.</small></p>',
+    fields: [{ name: 'text', label: 'Message or link', type: 'textarea', value: parseMeetup(clip) ? clip : '' }],
+    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Add', value: 'ok', cls: 'primary' }],
+  });
+  if (r.button !== 'ok') return;
+  const m = parseMeetup(r.values.text);
+  if (!m) return toast('No meet-up spot found in that text', 3500);
+  receiveMeetup(m);
+}
+
+async function receiveMeetup(m) {
+  const item = addMeetup(m);
+  const map = await findCoveringMap(item.lat, item.lon);
+  const away = S.pos ? ` · ${fmtDist(haversine([S.pos.lat, S.pos.lon], [item.lat, item.lon]))} away` : '';
+  const safariNote = isIOS && !isStandalone()
+    ? '<p><small>This opened in Safari. If SledNav is on your Home Screen, tap <b>Copy</b>, open SledNav, then More → Meet-up → Paste from a friend.</small></p>' : '';
+  const btns = [{ label: 'Close', value: 'no' }];
+  if (isIOS && !isStandalone()) btns.push({ label: 'Copy', value: 'copy' });
+  if (map) btns.push({ label: 'Show on map', value: 'show' }, { label: 'Navigate', value: 'nav', cls: 'primary' });
+  const r = await dialog({
+    title: '👥 Meet-up pin received',
+    html: `<p style="font-size:1.1rem"><b>${esc(item.name)}</b><br><small>${fmtLL(item.lat, item.lon)}${away}</small></p>
+      <p>${map ? `It's on your map <b>${esc(map.name)}</b>.` : 'None of your maps cover this spot yet. It\'s saved and will show on any map you import that covers it.'}</p>${safariNote}`,
+    buttons: btns,
+  });
+  if (r.button === 'copy') { try { await navigator.clipboard.writeText(meetupLink(item)); toast('Copied. Paste it in SledNav.'); } catch { toast('Copy failed'); } }
+  if (r.button === 'show' || r.button === 'nav') goToMeetup(item, r.button === 'nav');
+  renderFeatures();
+}
+
+async function meetupDialog(m) {
+  const away = S.pos ? ` · ${fmtDist(haversine([S.pos.lat, S.pos.lon], [m.lat, m.lon]))} away` : '';
+  const r = await dialog({
+    title: `👥 ${m.name}`,
+    html: `<p><small>Meet-up · ${fmtLL(m.lat, m.lon)}${away}<br>Added ${new Date(m.t).toLocaleString()}</small></p>`,
+    buttons: [{ label: 'Remove', value: 'del', cls: 'danger' }, { label: 'Share', value: 'share' }, { label: 'Close', value: 'no' }, { label: 'Navigate', value: 'nav', cls: 'primary' }],
+  });
+  if (r.button === 'nav') { $('drawer').classList.remove('open'); goToMeetup(m, true); }
+  if (r.button === 'share') shareMeetup(m);
+  if (r.button === 'del') {
+    setMeetups(getMeetups().filter((x) => x.id !== m.id));
+    if (S.nav && S.nav.lat === m.lat && S.nav.lon === m.lon) stopNav();
+    renderFeatures();
+  }
+}
+
+/** Opened from a shared link? */
+function checkIncomingLink() {
+  const m = location.hash.startsWith('#pin=') ? parseMeetup(location.hash) : null;
+  if (!m) return;
+  history.replaceState(null, '', appUrl()); // so a reload doesn't add it again
+  receiveMeetup(m);
 }
 
 // ================================================================
@@ -1488,7 +1661,7 @@ async function openSettings() {
 // ================================================================
 async function moreMenu() {
   const items = [
-    ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
+    ['meetup', '👥', 'Meet-up'], ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
     ['import', '⬆', 'Import trails'], ['export', '⬇', 'Export'],
     ['calibrate', '🎯', 'Calibrate'], ['settings', '⚙', 'Settings'],
   ];
@@ -1498,6 +1671,7 @@ async function moreMenu() {
     buttons: [{ label: 'Close', value: 'no' }],
   });
   switch (r.button) {
+    case 'meetup': meetupMenu(); break;
     case 'lock': lockScreen(); break;
     case 'fit': S.follow = false; $('btnLocate').classList.remove('on'); fitView(); break;
     case 'import': renderFeatures(); $('drawer').classList.add('open'); break;
@@ -1539,6 +1713,8 @@ function wire() {
   if (isIOS) { $('fileInput').removeAttribute('accept'); $('featInput').removeAttribute('accept'); }
   $('fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) handleImport(f); };
   $('btnSettings').onclick = openSettings;
+  $('btnMeetLib').onclick = meetupMenu;
+  window.addEventListener('hashchange', checkIncomingLink);
   $('btnSosLib').onclick = openSos;
   $('btnSos').onclick = openSos;
   $('lockSos').onclick = openSos;
@@ -1612,8 +1788,9 @@ function wire() {
   applyTheme();
   wire();
   watchBattery();
-  renderLibrary();
+  await renderLibrary();
   requestAnimationFrame(draw);
+  checkIncomingLink();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   navigator.storage?.persist?.();
 })();

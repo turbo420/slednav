@@ -22,6 +22,12 @@ Share → Add to Home Screen.
   as a snowmobile marker, and tapping Sled again offers **Navigate back**.
 - **Navigate to any pin**: a big arrow, distance and bearing. The arrow follows your direction of
   travel when moving, or the phone's compass when stopped.
+- **Meet-up pins** (More → Meet-up, or 👥 on the library screen): share your location, the
+  crosshair spot or any pin by text. Friends tap the link and the spot opens in SledNav as a purple
+  pin on every map, ready to **Navigate**. There's no server: the spot travels in the link's
+  `#pin=` fragment, which browsers never send to a server. On iPhone a tapped link opens in Safari, so
+  use **Copy** there, then **Paste from a friend** in the home-screen app. Plain `lat, lon` text
+  pastes too.
 - **SOS screen**: large latitude/longitude, degrees-minutes-seconds and the **USNG/MGRS** grid
   reference that search and rescue uses, plus accuracy, elevation and the direction to your sled spot.
   Buttons: **Call 911**, **Text my location** to your emergency contact (a text can get through on
