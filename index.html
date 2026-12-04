@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#1f3b2d">
+  <title>FieldMap</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- ============ Library screen ============ -->
+  <section id="library" class="screen active">
+    <header class="bar">
+      <h1>FieldMap</h1>
+      <button id="btnUnits" class="ghost" title="Toggle units">km</button>
+    </header>
+    <main class="lib-main">
+      <label class="import-card">
+        <input id="fileInput" type="file" accept=".pdf,application/pdf,.tif,.tiff,image/tiff,.kmz,image/png,image/jpeg,image/webp" hidden>
+        <span class="plus">+</span>
+        <span>Import a map<br><small>GeoPDF, GeoTIFF or KMZ overlay, or any PDF / image you calibrate yourself</small></span>
+      </label>
+      <div id="mapList" class="map-list"></div>
+      <p id="emptyHint" class="hint">No maps yet. Import a map to start. Once imported, it works offline.</p>
+    </main>
+  </section>
+
+  <!-- ============ Map screen ============ -->
+  <section id="viewer" class="screen">
+    <header class="bar">
+      <button id="btnBack" class="ghost" aria-label="Back">&#8592;</button>
+      <div class="title-wrap">
+        <h2 id="mapTitle">Map</h2>
+        <div id="coordReadout" class="readout">&nbsp;</div>
+      </div>
+      <button id="btnFeatures" class="ghost" title="Pins &amp; tracks">&#9776;</button>
+    </header>
+
+    <div id="stage">
+      <canvas id="canvas"></canvas>
+      <div id="crosshair" aria-hidden="true"></div>
+      <div id="banner" class="banner hidden"></div>
+      <div id="offMap" class="offmap hidden">You are off this map</div>
+      <div class="fab-col">
+        <button id="btnLocate" class="fab" title="Center on my location">&#9678;</button>
+        <button id="btnZoomIn" class="fab" title="Zoom in">+</button>
+        <button id="btnZoomOut" class="fab" title="Zoom out">&minus;</button>
+      </div>
+      <div id="measurePanel" class="panel hidden">
+        <div id="measureText">Tap the map to add points</div>
+        <div class="row">
+          <button id="mUndo">Undo</button>
+          <button id="mClear">Clear</button>
+          <button id="mSave">Save line</button>
+          <button id="mDone" class="primary">Done</button>
+        </div>
+      </div>
+      <div id="calPanel" class="panel hidden">
+        <div id="calText"></div>
+        <div class="row">
+          <button id="calUndo">Undo</button>
+          <button id="calCancel">Cancel</button>
+          <button id="calDone" class="primary" disabled>Finish</button>
+        </div>
+      </div>
+    </div>
+
+    <nav class="toolbar">
+      <button id="btnPin"><span>&#128205;</span>Pin</button>
+      <button id="btnTrack"><span>&#9210;</span><b id="trackLabel">Track</b></button>
+      <button id="btnMeasure"><span>&#128207;</span>Measure</button>
+      <button id="btnCalibrate"><span>&#127919;</span>Calibrate</button>
+      <button id="btnExport"><span>&#11015;</span>Export</button>
+    </nav>
+  </section>
+
+  <!-- ============ Feature drawer ============ -->
+  <aside id="drawer" class="drawer">
+    <header class="bar">
+      <h2>Pins &amp; tracks</h2>
+      <button id="drawerClose" class="ghost">&times;</button>
+    </header>
+    <label class="drawer-import">
+      <input id="featInput" type="file" accept=".kml,.kmz,.gpx,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/gpx+xml" hidden>
+      &#11014; Import KML / KMZ / GPX
+    </label>
+    <div id="featureList" class="feature-list"></div>
+  </aside>
+
+  <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+  <div id="toast" class="toast"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="sample" xmlns="http://www.topografix.com/GPX/1/1">
+<wpt lat="45.528" lon="-122.652"><name>Viewpoint</name><desc>Great view east</desc></wpt>
+<trk><name>Morning hike</name><trkseg>
+<trkpt lat="45.502" lon="-122.698"><time>2026-06-01T10:00:00Z</time></trkpt>
+<trkpt lat="45.5032" lon="-122.6965"><time>2026-06-01T10:01:00Z</time></trkpt>
+<trkpt lat="45.504400000000004" lon="-122.695"><time>2026-06-01T10:02:00Z</time></trkpt>
+<trkpt lat="45.5056" lon="-122.6935"><time>2026-06-01T10:03:00Z</time></trkpt>
+<trkpt lat="45.506800000000005" lon="-122.692"><time>2026-06-01T10:04:00Z</time></trkpt>
+<trkpt lat="45.508" lon="-122.6905"><time>2026-06-01T10:05:00Z</time></trkpt>
+<trkpt lat="45.5092" lon="-122.689"><time>2026-06-01T10:06:00Z</time></trkpt>
+<trkpt lat="45.510400000000004" lon="-122.6875"><time>2026-06-01T10:07:00Z</time></trkpt>
+<trkpt lat="45.5116" lon="-122.68599999999999"><time>2026-06-01T10:08:00Z</time></trkpt>
+<trkpt lat="45.512800000000006" lon="-122.6845"><time>2026-06-01T10:09:00Z</time></trkpt>
+<trkpt lat="45.514" lon="-122.68299999999999"><time>2026-06-01T10:10:00Z</time></trkpt>
+<trkpt lat="45.5152" lon="-122.6815"><time>2026-06-01T10:11:00Z</time></trkpt>
+<trkpt lat="45.516400000000004" lon="-122.67999999999999"><time>2026-06-01T10:12:00Z</time></trkpt>
+<trkpt lat="45.5176" lon="-122.6785"><time>2026-06-01T10:13:00Z</time></trkpt>
+<trkpt lat="45.518800000000006" lon="-122.67699999999999"><time>2026-06-01T10:14:00Z</time></trkpt>
+<trkpt lat="45.52" lon="-122.6755"><time>2026-06-01T10:15:00Z</time></trkpt>
+<trkpt lat="45.5212" lon="-122.67399999999999"><time>2026-06-01T10:16:00Z</time></trkpt>
+<trkpt lat="45.522400000000005" lon="-122.6725"><time>2026-06-01T10:17:00Z</time></trkpt>
+<trkpt lat="45.5236" lon="-122.67099999999999"><time>2026-06-01T10:18:00Z</time></trkpt>
+<trkpt lat="45.5248" lon="-122.6695"><time>2026-06-01T10:19:00Z</time></trkpt>
+</trkseg></trk>
+<rte><name>Planned route</name><rtept lat="45.501" lon="-122.66"/><rtept lat="45.51" lon="-122.655"/><rtept lat="45.52" lon="-122.66"/></rte>
+</gpx>

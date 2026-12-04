@@ -1,0 +1,14 @@
+{
+  "name": "FieldMap",
+  "short_name": "FieldMap",
+  "description": "Offline georeferenced maps with GPS, pins, tracks and measuring.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4efe4",
+  "theme_color": "#1f3b2d",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

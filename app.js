@@ -1,0 +1,1198 @@
+// FieldMap — offline georeferenced map viewer (PWA)
+// ---------------------------------------------------------------
+const PDFJS_VER = '4.10.38';
+const PDFJS_URL = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VER}/build/pdf.min.mjs`;
+const PDFJS_WORKER = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VER}/build/pdf.worker.min.mjs`;
+const GEOTIFF_URL = 'https://cdn.jsdelivr.net/npm/geotiff@2.1.3/+esm';
+const PROJ4_URL = 'https://cdn.jsdelivr.net/npm/proj4@2.12.1/+esm';
+const FFLATE_URL = 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
+const MAX_DIM = 4096;         // longest side of the rendered map image
+const MAX_PIXELS = 16_000_000; // keep under mobile canvas limits
+
+const $ = (id) => document.getElementById(id);
+
+// ================================================================
+// Storage (IndexedDB): "maps" = metadata + features, "images" = blobs
+// ================================================================
+const store = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('fieldmap', 1);
+      r.onupgradeneeded = () => {
+        r.result.createObjectStore('maps', { keyPath: 'id' });
+        r.result.createObjectStore('images');
+      };
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  tx(name, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(name, mode);
+      const out = fn(t.objectStore(name));
+      t.oncomplete = () => res(out?.result);
+      t.onerror = () => rej(t.error);
+    });
+  },
+  allMaps() { return this.tx('maps', 'readonly', (s) => s.getAll()); },
+  putMap(m) { return this.tx('maps', 'readwrite', (s) => s.put(m)); },
+  getImage(id) { return this.tx('images', 'readonly', (s) => s.get(id)); },
+  putImage(id, blob) { return this.tx('images', 'readwrite', (s) => s.put(blob, id)); },
+  async deleteMap(id) {
+    await this.tx('maps', 'readwrite', (s) => s.delete(id));
+    await this.tx('images', 'readwrite', (s) => s.delete(id));
+  },
+};
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+// ================================================================
+// Units & formatting
+// ================================================================
+let metric = localStorage.getItem('units') !== 'imperial';
+function fmtDist(m) {
+  if (metric) return m < 1000 ? `${m.toFixed(0)} m` : `${(m / 1000).toFixed(2)} km`;
+  const ft = m * 3.28084;
+  return ft < 1000 ? `${ft.toFixed(0)} ft` : `${(m / 1609.344).toFixed(2)} mi`;
+}
+function fmtArea(m2) {
+  if (metric) return m2 < 1e5 ? `${m2.toFixed(0)} m²` : `${(m2 / 1e4).toFixed(2)} ha`;
+  const ac = m2 / 4046.856;
+  return ac < 1 ? `${(m2 * 10.7639).toFixed(0)} ft²` : `${ac.toFixed(2)} ac`;
+}
+const fmtLL = (lat, lon) => `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+
+// ================================================================
+// Geodesy
+// ================================================================
+const R = 6371008.8;
+const rad = (d) => (d * Math.PI) / 180;
+function haversine(a, b) {
+  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+const pathLength = (pts) => pts.reduce((s, p, i) => (i ? s + haversine(pts[i - 1], p) : 0), 0);
+function polygonArea(pts) {
+  if (pts.length < 3) return 0;
+  const lat0 = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const xy = pts.map((p) => [rad(p[1]) * R * Math.cos(rad(lat0)), rad(p[0]) * R]);
+  let a = 0;
+  for (let i = 0; i < xy.length; i++) {
+    const [x1, y1] = xy[i], [x2, y2] = xy[(i + 1) % xy.length];
+    a += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(a) / 2;
+}
+
+// ================================================================
+// Georeference transform: least-squares affine (lon,lat) <-> (px,py)
+// ================================================================
+function solve3(A, b) { // Gaussian elimination, 3x3
+  const M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < 3; c++) {
+    let p = c;
+    for (let r = c + 1; r < 3; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    if (Math.abs(M[c][c]) < 1e-15) return null;
+    for (let r = 0; r < 3; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k < 4; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return [M[0][3] / M[0][0], M[1][3] / M[1][1], M[2][3] / M[2][2]];
+}
+function buildGeo(points) {
+  if (!points || points.length < 3) return null;
+  // Center for numerical stability
+  const lon0 = points.reduce((s, p) => s + p.lon, 0) / points.length;
+  const lat0 = points.reduce((s, p) => s + p.lat, 0) / points.length;
+  const AtA = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], Atx = [0, 0, 0], Aty = [0, 0, 0];
+  for (const p of points) {
+    const row = [p.lon - lon0, p.lat - lat0, 1];
+    for (let i = 0; i < 3; i++) {
+      for (let j = 0; j < 3; j++) AtA[i][j] += row[i] * row[j];
+      Atx[i] += row[i] * p.px;
+      Aty[i] += row[i] * p.py;
+    }
+  }
+  const cx = solve3(AtA, Atx), cy = solve3(AtA, Aty);
+  if (!cx || !cy) return null;
+  const [a, b, c] = cx, [d, e, f] = cy;
+  const det = a * e - b * d;
+  if (Math.abs(det) < 1e-12) return null;
+  const toPx = (lat, lon) => {
+    const x = lon - lon0, y = lat - lat0;
+    return [a * x + b * y + c, d * x + e * y + f];
+  };
+  const toLL = (px, py) => {
+    const u = px - c, v = py - f;
+    const x = (e * u - b * v) / det, y = (-d * u + a * v) / det;
+    return [y + lat0, x + lon0];
+  };
+  // RMS residual in pixels, for user feedback
+  const rms = Math.sqrt(points.reduce((s, p) => {
+    const [x, y] = toPx(p.lat, p.lon);
+    return s + (x - p.px) ** 2 + (y - p.py) ** 2;
+  }, 0) / points.length);
+  // pixels per metre near a point
+  const pxPerMeter = (lat, lon) => {
+    const [x0, y0] = toPx(lat, lon);
+    const [x1, y1] = toPx(lat + 100 / 111320, lon);
+    const [x2, y2] = toPx(lat, lon + 100 / (111320 * Math.cos(rad(lat))));
+    return (Math.hypot(x1 - x0, y1 - y0) + Math.hypot(x2 - x0, y2 - y0)) / 200;
+  };
+  return { toPx, toLL, rms, pxPerMeter };
+}
+
+// ================================================================
+// GeoPDF detection: find /GPTS + /LPTS (ISO 32000 geospatial measure)
+// ================================================================
+// Inflate a FlateDecode stream; keeps whatever decoded before any trailing junk
+// (PDF streams often carry an EOL or padding after the zlib data).
+async function inflate(bytes) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
+  const parts = [];
+  let len = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value); len += value.length;
+    }
+  } catch (e) { if (!len) throw e; }
+  const out = new Uint8Array(len);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+const latin1 = (u8) => {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return s;
+};
+const nums = (s) => s.trim().split(/[\s,]+/).filter(Boolean).map(Number);
+
+async function findGeoMeasures(buf) {
+  const u8 = new Uint8Array(buf);
+  const raw = latin1(u8);
+  const chunks = [raw];
+  // Decompress object/content streams that might hold the measure dictionary.
+  const re = /(?<!end)stream\r?\n/g;
+  let m;
+  while ((m = re.exec(raw))) {
+    const start = m.index + m[0].length;
+    const end = raw.indexOf('endstream', start);
+    if (end < 0) break;
+    const head = raw.slice(Math.max(0, m.index - 400), m.index);
+    const dictStart = head.lastIndexOf('<<');
+    const dict = dictStart >= 0 ? head.slice(dictStart) : head;
+    re.lastIndex = end + 9;
+    if (!/FlateDecode/.test(dict) || /\/Image|\/DCTDecode|\/JPX|\/FontFile/.test(dict)) continue;
+    if (end - start > 8_000_000) continue;
+    try { chunks.push(latin1(await inflate(u8.subarray(start, end)))); } catch { /* not plain flate */ }
+  }
+  const results = [];
+  const vpBoxes = [];
+  for (const text of chunks) {
+    for (const vm of text.matchAll(/\/VP\s*\[/g)) {
+      const win = text.slice(vm.index, vm.index + 4000);
+      for (const bm of win.matchAll(/\/BBox\s*\[([^\]]*)\]/g)) vpBoxes.push(nums(bm[1]));
+    }
+    for (const gm of text.matchAll(/\/GPTS\s*\[([^\]]*)\]/g)) {
+      const g = nums(gm[1]);
+      const around = text.slice(Math.max(0, gm.index - 1500), gm.index + 1500);
+      const lm = around.match(/\/LPTS\s*\[([^\]]*)\]/);
+      const l = lm ? nums(lm[1]) : [0, 0, 0, 1, 1, 1, 1, 0];
+      const before = text.slice(Math.max(0, gm.index - 1500), gm.index);
+      const bms = [...before.matchAll(/\/BBox\s*\[([^\]]*)\]/g)];
+      const bbox = bms.length ? nums(bms[bms.length - 1][1]) : null;
+      if (g.length >= 6 && g.length === l.length) results.push({ gpts: g, lpts: l, bbox });
+    }
+  }
+  return { results, vpBoxes };
+}
+
+// ================================================================
+// Importing maps
+// ================================================================
+let pdfjs = null;
+async function loadPdfJs() {
+  if (!pdfjs) {
+    pdfjs = await import(PDFJS_URL);
+    pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+  }
+  return pdfjs;
+}
+function fitScale(w, h) {
+  return Math.min(MAX_DIM / Math.max(w, h), Math.sqrt(MAX_PIXELS / (w * h)));
+}
+const canvasBlob = (cv, type = 'image/jpeg', q = 0.9) => new Promise((r) => cv.toBlob(r, type, q));
+function thumbnail(source, w, h) {
+  const s = 320 / Math.max(w, h);
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * s); c.height = Math.round(h * s);
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.7);
+}
+
+async function importPdf(file) {
+  const buf = await file.arrayBuffer();
+  const { results, vpBoxes } = await findGeoMeasures(buf.slice(0));
+  const lib = await loadPdfJs();
+  const pdf = await lib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const page = await pdf.getPage(1);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: fitScale(base.width, base.height) });
+  const cv = document.createElement('canvas');
+  cv.width = Math.floor(viewport.width); cv.height = Math.floor(viewport.height);
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+
+  // Turn the best geospatial measure into pixel control points
+  let geoPoints = null;
+  if (results.length) {
+    const area = (b) => (b ? Math.abs((b[2] - b[0]) * (b[3] - b[1])) : 0);
+    const largestVP = vpBoxes.sort((a, b) => area(b) - area(a))[0];
+    const pick = results
+      .map((r) => ({ ...r, bbox: r.bbox || largestVP || page.view }))
+      .sort((a, b) => area(b.bbox) - area(a.bbox))[0];
+    const [x1, y1, x2, y2] = pick.bbox;
+    geoPoints = [];
+    for (let i = 0; i < pick.gpts.length / 2; i++) {
+      const lat = pick.gpts[2 * i], lon = pick.gpts[2 * i + 1];
+      const lx = pick.lpts[2 * i], ly = pick.lpts[2 * i + 1];
+      const pageX = x1 + lx * (x2 - x1), pageY = y1 + ly * (y2 - y1);
+      const [px, py] = viewport.convertToViewportPoint(pageX, pageY);
+      geoPoints.push({ px, py, lat, lon });
+    }
+    if (!buildGeo(geoPoints)) geoPoints = null;
+  }
+  const blob = await canvasBlob(cv);
+  return { blob, width: cv.width, height: cv.height, thumb: thumbnail(cv, cv.width, cv.height), geoPoints, pages: pdf.numPages };
+}
+
+async function importImage(file) {
+  const bmp = await createImageBitmap(file);
+  let { width, height } = bmp;
+  let blob = file;
+  const s = fitScale(width, height);
+  if (s < 1) {
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(width * s); cv.height = Math.round(height * s);
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    blob = await canvasBlob(cv);
+    width = cv.width; height = cv.height;
+  }
+  return { blob, width, height, thumb: thumbnail(bmp, bmp.width, bmp.height), geoPoints: null, pages: 1 };
+}
+
+// ---------------- GeoTIFF ----------------
+let proj4Lib = null;
+const loadProj4 = async () => (proj4Lib ||= (await import(PROJ4_URL)).default);
+
+/** Returns a proj4 definition for an EPSG code, or null if unknown. */
+async function projDefFor(code) {
+  if (code === 3857 || code === 900913 || code === 3785) return 'EPSG:3857';
+  const z = code % 100;
+  if (code > 32600 && code <= 32660) return `+proj=utm +zone=${z} +datum=WGS84 +units=m +no_defs`;
+  if (code > 32700 && code <= 32760) return `+proj=utm +zone=${z} +south +datum=WGS84 +units=m +no_defs`;
+  if (code >= 26901 && code <= 26923) return `+proj=utm +zone=${z} +datum=NAD83 +units=m +no_defs`;
+  if (code >= 26701 && code <= 26722) return `+proj=utm +zone=${z} +ellps=clrk66 +towgs84=-8,160,176,0,0,0,0 +units=m +no_defs`;
+  if (code === 32767 || !code) return null; // user-defined
+  // Anything else: look it up online (only works with a connection; result is remembered)
+  const key = 'proj:' + code;
+  const cached = localStorage.getItem(key);
+  if (cached) return cached;
+  try {
+    const res = await fetch(`https://epsg.io/${code}.proj4`);
+    const txt = (await res.text()).trim();
+    if (res.ok && txt.startsWith('+')) { localStorage.setItem(key, txt); return txt; }
+  } catch { /* offline */ }
+  return null;
+}
+
+/** Control points (full-res pixel -> lat/lon), scaled to the stored image size. */
+async function tiffControlPoints(image, W, H, sx, sy) {
+  const keys = image.getGeoKeys() || {};
+  const ties = image.getTiePoints?.() || [];
+  const fd = image.fileDirectory;
+  let pixToCrs;
+  if (fd.ModelPixelScale || fd.ModelTransformation) {
+    const o = image.getOrigin(), r = image.getResolution();
+    pixToCrs = (px, py) => [o[0] + px * r[0], o[1] + py * r[1]];
+  } else if (ties.length < 3) return null;
+
+  let toLonLat;
+  if (keys.GTModelTypeGeoKey === 2 || (!keys.ProjectedCSTypeGeoKey && keys.GeographicTypeGeoKey)) {
+    toLonLat = (x, y) => [x, y];
+  } else {
+    const def = await projDefFor(keys.ProjectedCSTypeGeoKey);
+    if (!def) return null;
+    const proj4 = await loadProj4();
+    const conv = proj4(def, 'EPSG:4326');
+    toLonLat = (x, y) => conv.forward([x, y]);
+  }
+  const src = pixToCrs
+    ? Array.from({ length: 25 }, (_, k) => {
+        const px = (W * (k % 5)) / 4, py = (H * Math.floor(k / 5)) / 4;
+        return [px, py, ...pixToCrs(px, py)];
+      })
+    : ties.map((t) => [t.i, t.j, t.x, t.y]); // GCP-style georeference
+  const pts = src.map(([px, py, x, y]) => {
+    const [lon, lat] = toLonLat(x, y);
+    return { px: px * sx, py: py * sy, lat, lon };
+  }).filter((p) => isFinite(p.lat) && isFinite(p.lon));
+  return buildGeo(pts) ? pts : null;
+}
+
+async function tiffToImageData(image, w, h) {
+  const fd = image.fileDirectory;
+  const spp = image.getSamplesPerPixel();
+  const bps = image.getBitsPerSample();
+  const isFloat = fd.SampleFormat?.[0] === 3;
+  const out = new Uint8ClampedArray(w * h * 4);
+  if (spp === 1 && fd.PhotometricInterpretation !== 3 && (bps > 8 || isFloat)) {
+    // Single-band data (e.g. elevation): percentile stretch to grayscale
+    const r = await image.readRasters({ width: w, height: h, samples: [0], interleave: true });
+    const nd = image.getGDALNoData();
+    const ok = (v) => Number.isFinite(v) && v !== nd;
+    const step = Math.max(1, Math.floor(r.length / 50000));
+    const sample = [];
+    for (let i = 0; i < r.length; i += step) if (ok(r[i])) sample.push(r[i]);
+    sample.sort((a, b) => a - b);
+    const lo = sample[Math.floor(sample.length * 0.02)] ?? 0, hi = sample[Math.floor(sample.length * 0.98)] ?? 1;
+    for (let i = 0; i < r.length; i++) {
+      const g = ((r[i] - lo) / (hi - lo || 1)) * 255;
+      out[4 * i] = out[4 * i + 1] = out[4 * i + 2] = g;
+      out[4 * i + 3] = ok(r[i]) ? 255 : 0;
+    }
+  } else {
+    const rgb = await image.readRGB({ width: w, height: h, interleave: true });
+    let k = 1;
+    if (bps > 8) { let m = 0; for (let i = 0; i < rgb.length; i++) if (rgb[i] > m) m = rgb[i]; k = m > 255 ? 255 / m : 1; }
+    for (let i = 0, j = 0; i < w * h; i++, j += 3) {
+      out[4 * i] = rgb[j] * k; out[4 * i + 1] = rgb[j + 1] * k; out[4 * i + 2] = rgb[j + 2] * k; out[4 * i + 3] = 255;
+    }
+  }
+  return new ImageData(out, w, h);
+}
+
+async function importGeoTiff(file) {
+  const { fromArrayBuffer } = await import(GEOTIFF_URL);
+  const tiff = await fromArrayBuffer(await file.arrayBuffer());
+  const image = await tiff.getImage(0);
+  const W = image.getWidth(), H = image.getHeight();
+  const s = Math.min(1, fitScale(W, H));
+  const w = Math.max(1, Math.round(W * s)), h = Math.max(1, Math.round(H * s));
+  // Read pixels from the smallest overview that is still big enough (much faster)
+  let src = image;
+  const n = await tiff.getImageCount();
+  for (let i = 1; i < n; i++) {
+    const ov = await tiff.getImage(i);
+    if (ov.getWidth() >= w && ov.getWidth() < src.getWidth() && !ov.fileDirectory.NewSubfileType?.toString().match(/^4$/)) src = ov;
+  }
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  cv.getContext('2d').putImageData(await tiffToImageData(src, w, h), 0, 0);
+  let geoPoints = null;
+  try { geoPoints = await tiffControlPoints(image, W, H, w / W, h / H); } catch (e) { console.warn('GeoTIFF georef', e); }
+  return { blob: await canvasBlob(cv, 'image/png'), width: w, height: h, thumb: thumbnail(cv, w, h), geoPoints, geoSource: 'geotiff' };
+}
+
+// ---------------- KML / KMZ / GPX ----------------
+const parseXml = (text) => {
+  const d = new DOMParser().parseFromString(text, 'application/xml');
+  if (d.getElementsByTagName('parsererror').length) throw new Error('Not valid XML');
+  return d;
+};
+const tags = (el, name) => [...el.getElementsByTagNameNS('*', name)];
+const child = (el, name) => tags(el, name)[0];
+const textOf = (el, name) => child(el, name)?.textContent.trim() || '';
+const kmlCoords = (s) => s.trim().split(/\s+/).map((t) => t.split(',').map(Number)).filter((c) => c.length >= 2 && isFinite(c[0]) && isFinite(c[1])).map(([lon, lat]) => [lat, lon]);
+const kmlColor = (abgr) => (/^[0-9a-f]{8}$/i.test(abgr) ? `#${abgr.slice(6, 8)}${abgr.slice(4, 6)}${abgr.slice(2, 4)}` : null);
+
+async function unzipKmz(buf) {
+  const { unzipSync } = await import(FFLATE_URL);
+  const files = unzipSync(new Uint8Array(buf));
+  const names = Object.keys(files).filter((n) => /\.kml$/i.test(n));
+  const main = names.find((n) => /(^|\/)doc\.kml$/i.test(n)) || names[0];
+  if (!main) throw new Error('No KML inside this KMZ');
+  const doc = parseXml(new TextDecoder().decode(files[main]));
+  const base = main.includes('/') ? main.slice(0, main.lastIndexOf('/') + 1) : '';
+  const find = (href) => {
+    const h = decodeURIComponent(href.replace(/^\.\//, ''));
+    if (files[base + h]) return files[base + h];
+    if (files[h]) return files[h];
+    const low = h.toLowerCase().split('/').pop();
+    const k = Object.keys(files).find((n) => n.toLowerCase().split('/').pop() === low);
+    return k ? files[k] : null;
+  };
+  return { doc, find };
+}
+
+function featuresFromKml(doc) {
+  // Resolve style colors: <Style id> and <StyleMap id> (normal pair)
+  const styles = {};
+  for (const st of tags(doc, 'Style')) {
+    const id = st.getAttribute('id');
+    if (!id) continue;
+    styles[id] = kmlColor(textOf(child(st, 'LineStyle') || st, 'color')) || kmlColor(textOf(child(st, 'IconStyle') || st, 'color'));
+  }
+  for (const sm of tags(doc, 'StyleMap')) {
+    const pair = tags(sm, 'Pair').find((p) => textOf(p, 'key') === 'normal');
+    const ref = pair && textOf(pair, 'styleUrl').replace(/^.*#/, '');
+    if (sm.getAttribute('id') && ref) styles[sm.getAttribute('id')] = styles[ref];
+  }
+  const out = [];
+  for (const pm of tags(doc, 'Placemark')) {
+    const name = textOf(pm, 'name');
+    const note = (child(pm, 'description')?.textContent || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const inline = child(pm, 'Style');
+    const color = (inline && (kmlColor(textOf(inline, 'color')))) || styles[textOf(pm, 'styleUrl').replace(/^.*#/, '')] || null;
+    const add = (type, coords, extra = {}) => coords.length && out.push({ id: uid(), type, name: name || (type === 'pin' ? 'Pin' : 'Line'), note, color: color || (type === 'pin' ? COLORS[0] : type === 'track' ? COLORS[1] : COLORS[4]), coords, created: Date.now(), ...extra });
+    for (const p of tags(pm, 'Point')) add('pin', kmlCoords(textOf(p, 'coordinates')).slice(0, 1));
+    for (const l of tags(pm, 'LineString')) add('line', kmlCoords(textOf(l, 'coordinates')));
+    for (const l of tags(pm, 'LinearRing')) add('line', kmlCoords(textOf(l, 'coordinates')));
+    for (const t of tags(pm, 'Track')) { // gx:Track
+      const coords = tags(t, 'coord').map((c) => c.textContent.trim().split(/\s+/).map(Number)).map(([lon, lat]) => [lat, lon]);
+      const times = tags(t, 'when').map((w) => w.textContent.trim());
+      add('track', coords, times.length === coords.length ? { times } : {});
+    }
+  }
+  return out;
+}
+
+function featuresFromGpx(doc) {
+  const ll = (el) => [parseFloat(el.getAttribute('lat')), parseFloat(el.getAttribute('lon'))];
+  const out = [];
+  for (const w of tags(doc, 'wpt')) out.push({ id: uid(), type: 'pin', name: textOf(w, 'name') || 'Waypoint', note: textOf(w, 'desc') || textOf(w, 'cmt'), color: COLORS[0], coords: [ll(w)], created: Date.now() });
+  for (const t of tags(doc, 'trk')) {
+    for (const seg of tags(t, 'trkseg')) {
+      const pts = tags(seg, 'trkpt');
+      if (pts.length > 1) out.push({ id: uid(), type: 'track', name: textOf(t, 'name') || 'Track', note: textOf(t, 'desc'), color: COLORS[1], coords: pts.map(ll), times: pts.map((p) => textOf(p, 'time')), created: Date.now() });
+    }
+  }
+  for (const r of tags(doc, 'rte')) {
+    const pts = tags(r, 'rtept');
+    if (pts.length > 1) out.push({ id: uid(), type: 'line', name: textOf(r, 'name') || 'Route', note: '', color: COLORS[4], coords: pts.map(ll), created: Date.now() });
+  }
+  return out.filter((f) => f.coords.every((c) => isFinite(c[0]) && isFinite(c[1])));
+}
+
+async function readFeatureFile(file) {
+  if (/\.kmz$/i.test(file.name)) return featuresFromKml((await unzipKmz(await file.arrayBuffer())).doc);
+  const doc = parseXml(await file.text());
+  return doc.documentElement.localName === 'gpx' ? featuresFromGpx(doc) : featuresFromKml(doc);
+}
+
+/** Corner lat/lon of a GroundOverlay in image order: TL, TR, BR, BL. */
+function overlayCorners(go) {
+  const quad = child(go, 'LatLonQuad');
+  if (quad) { const c = kmlCoords(textOf(quad, 'coordinates')); return c.length === 4 ? [c[3], c[2], c[1], c[0]] : null; }
+  const box = child(go, 'LatLonBox');
+  if (!box) return null;
+  const n = +textOf(box, 'north'), s = +textOf(box, 'south'), e = +textOf(box, 'east'), w = +textOf(box, 'west');
+  const rot = rad(+textOf(box, 'rotation') || 0);
+  const cLat = (n + s) / 2, cLon = (e + w) / 2, k = Math.cos(rad(cLat));
+  return [[n, w], [n, e], [s, e], [s, w]].map(([lat, lon]) => {
+    const x = (lon - cLon) * k, y = lat - cLat; // rotate counter-clockwise about the centre
+    return [cLat + x * Math.sin(rot) + y * Math.cos(rot), cLon + (x * Math.cos(rot) - y * Math.sin(rot)) / k];
+  });
+}
+
+/** KMZ with GroundOverlay(s) -> a map. Multiple tiles (e.g. Garmin custom maps) are stitched. */
+async function importKmz(file) {
+  const { doc, find } = await unzipKmz(await file.arrayBuffer());
+  const overlays = [];
+  for (const go of tags(doc, 'GroundOverlay')) {
+    const bytes = find(textOf(child(go, 'Icon') || go, 'href'));
+    const corners = overlayCorners(go);
+    if (bytes && corners) overlays.push({ img: await createImageBitmap(new Blob([bytes])), corners, rotated: !!child(go, 'LatLonQuad') || +textOf(go, 'rotation') });
+  }
+  if (!overlays.length) throw new Error('No image overlay in this KMZ. To add its pins and lines, open a map, then use Pins & tracks → Import.');
+  let cv, geoPoints;
+  if (overlays.length === 1) {
+    const { img, corners } = overlays[0];
+    const s = Math.min(1, fitScale(img.width, img.height));
+    cv = document.createElement('canvas');
+    cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    geoPoints = [[0, 0], [cv.width, 0], [cv.width, cv.height], [0, cv.height]].map(([px, py], i) => ({ px, py, lat: corners[i][0], lon: corners[i][1] }));
+  } else {
+    // Stitch axis-aligned tiles on a lat/lon grid
+    const lats = overlays.flatMap((o) => o.corners.map((c) => c[0])), lons = overlays.flatMap((o) => o.corners.map((c) => c[1]));
+    const N = Math.max(...lats), S = Math.min(...lats), E = Math.max(...lons), Wl = Math.min(...lons);
+    const o0 = overlays[0];
+    const ppdX = o0.img.width / (o0.corners[1][1] - o0.corners[0][1]), ppdY = o0.img.height / (o0.corners[0][0] - o0.corners[3][0]);
+    let W = (E - Wl) * ppdX, H = (N - S) * ppdY;
+    const s = Math.min(1, fitScale(W, H));
+    W = Math.round(W * s); H = Math.round(H * s);
+    cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const c2 = cv.getContext('2d');
+    const X = (lon) => ((lon - Wl) / (E - Wl)) * W, Y = (lat) => ((N - lat) / (N - S)) * H;
+    for (const o of overlays) {
+      const [tl, , br] = o.corners;
+      c2.drawImage(o.img, X(tl[1]), Y(tl[0]), X(br[1]) - X(tl[1]), Y(br[0]) - Y(tl[0]));
+    }
+    geoPoints = [[0, 0, N, Wl], [W, 0, N, E], [W, H, S, E], [0, H, S, Wl]].map(([px, py, lat, lon]) => ({ px, py, lat, lon }));
+  }
+  overlays.forEach((o) => o.img.close?.());
+  return {
+    blob: await canvasBlob(cv), width: cv.width, height: cv.height, thumb: thumbnail(cv, cv.width, cv.height),
+    geoPoints, geoSource: 'kmz', features: featuresFromKml(doc),
+  };
+}
+
+async function handleImport(file) {
+  toast('Importing…', 60000);
+  try {
+    const n = file.name.toLowerCase();
+    if (/\.(kml|gpx)$/.test(n)) throw new Error('KML/GPX files hold pins and lines, not a map image. Open a map, then use Pins & tracks → Import.');
+    const r = /\.pdf$/.test(n) || file.type === 'application/pdf' ? await importPdf(file)
+      : /\.tiff?$/.test(n) || file.type === 'image/tiff' ? await importGeoTiff(file)
+      : /\.kmz$/.test(n) ? await importKmz(file)
+      : await importImage(file);
+    const map = {
+      id: uid(), name: file.name.replace(/\.[^.]+$/, ''), created: Date.now(),
+      width: r.width, height: r.height, thumb: r.thumb,
+      geoPoints: r.geoPoints, geoSource: r.geoPoints ? (r.geoSource || 'pdf') : null, features: r.features || [],
+    };
+    await store.putImage(map.id, r.blob);
+    await store.putMap(map);
+    toast(r.geoPoints ? 'Georeferenced map imported ✓'
+      : /\.tiff?$/.test(n) ? 'Imported, but its projection wasn\'t recognized. Calibrate it to use GPS.'
+      : 'Imported. Calibrate it to use GPS.', 4000);
+    if (r.pages > 1) setTimeout(() => toast(`Only page 1 of ${r.pages} was imported`), 2500);
+    renderLibrary();
+  } catch (e) {
+    console.error(e);
+    toast('Import failed: ' + (e.message || e));
+  }
+}
+
+// ================================================================
+// UI helpers
+// ================================================================
+let toastTimer;
+function toast(msg, ms = 2500) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/** Generic dialog. fields: [{name,label,value,type}], buttons: [{label,value,cls}] -> {button, values} */
+function dialog({ title, html = '', fields = [], buttons = [{ label: 'OK', value: 'ok', cls: 'primary' }] }) {
+  const dlg = $('dlg'), form = $('dlgForm');
+  // Hidden first submit button makes Enter trigger the primary action (not e.g. "Delete")
+  const primary = buttons.find((b) => b.cls === 'primary') || buttons[buttons.length - 1];
+  form.innerHTML = `<button value="${primary.value}" hidden></button><h3>${esc(title)}</h3>${html}` +
+    fields.map((f) => `<label>${esc(f.label)}${f.type === 'textarea'
+      ? `<textarea name="${f.name}" rows="3">${esc(f.value)}</textarea>`
+      : `<input name="${f.name}" type="${f.type || 'text'}" ${f.step ? `step="${f.step}"` : ''} value="${esc(f.value)}">`}</label>`).join('') +
+    `<div class="actions">${buttons.map((b) => `<button value="${b.value}" class="${b.cls || ''}">${esc(b.label)}</button>`).join('')}</div>`;
+  return new Promise((res) => {
+    dlg.onclose = () => {
+      const values = Object.fromEntries(new FormData(form));
+      res({ button: dlg.returnValue, values });
+    };
+    dlg.returnValue = '';
+    dlg.showModal();
+    form.querySelector('input,textarea')?.focus();
+  });
+}
+const confirmDlg = async (title, text, okLabel = 'Delete') =>
+  (await dialog({ title, html: `<p>${esc(text)}</p>`, buttons: [{ label: 'Cancel', value: 'no' }, { label: okLabel, value: 'yes', cls: 'danger' }] })).button === 'yes';
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ================================================================
+// Library screen
+// ================================================================
+async function renderLibrary() {
+  const maps = (await store.allMaps()).sort((a, b) => b.created - a.created);
+  $('emptyHint').classList.toggle('hidden', maps.length > 0);
+  $('mapList').innerHTML = maps.map((m) => `
+    <div class="map-card" data-id="${m.id}">
+      <img src="${m.thumb}" alt="" data-open>
+      <div class="meta">
+        <div>
+          <div class="name">${esc(m.name)}</div>
+          ${m.geoPoints ? `<span class="badge">Georeferenced</span>` : `<span class="badge warn">Needs calibration</span>`}
+          <small style="color:var(--muted)"> ${m.features.length} item${m.features.length === 1 ? '' : 's'}</small>
+        </div>
+        <button class="ghost" data-rename title="Rename">✎</button>
+        <button class="ghost" data-del title="Delete">🗑</button>
+      </div>
+    </div>`).join('');
+  $('mapList').querySelectorAll('.map-card').forEach((card) => {
+    const m = maps.find((x) => x.id === card.dataset.id);
+    card.querySelector('[data-open]').onclick = () => openMap(m);
+    card.querySelector('[data-del]').onclick = async () => {
+      if (await confirmDlg('Delete map?', `"${m.name}" and its pins and tracks will be removed from this device. This can't be undone.`)) {
+        await store.deleteMap(m.id); renderLibrary();
+      }
+    };
+    card.querySelector('[data-rename]').onclick = async () => {
+      const r = await dialog({ title: 'Rename map', fields: [{ name: 'name', label: 'Name', value: m.name }],
+        buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Save', value: 'ok', cls: 'primary' }] });
+      if (r.button === 'ok' && r.values.name.trim()) { m.name = r.values.name.trim(); await store.putMap(m); renderLibrary(); }
+    };
+  });
+}
+
+// ================================================================
+// Map viewer state
+// ================================================================
+const canvas = $('canvas');
+const ctx = canvas.getContext('2d');
+const S = {
+  map: null, img: null, geo: null,
+  view: { s: 1, tx: 0, ty: 0 },
+  mode: 'view',            // view | measure | calibrate
+  measure: [],             // [[lat,lon]] or [[px,py]] if not georeferenced
+  calPoints: [],
+  pos: null,               // {lat, lon, acc, heading}
+  follow: false,
+  track: null,             // feature being recorded
+  dirty: true,
+};
+let watchId = null, wakeLock = null;
+
+async function openMap(m) {
+  S.map = m;
+  S.geo = buildGeo(m.geoPoints);
+  const blob = await store.getImage(m.id);
+  S.img = await createImageBitmap(blob);
+  $('mapTitle').textContent = m.name;
+  $('library').classList.remove('active');
+  $('viewer').classList.add('active');
+  setMode('view');
+  resize();
+  fitView();
+  startGps();
+  if (!S.geo) toast('This map has no georeference yet. Tap Calibrate.', 4000);
+}
+
+async function closeMap() {
+  if (S.track) await stopTrack();
+  stopGps();
+  S.img?.close?.();
+  S.map = S.img = S.geo = null;
+  $('drawer').classList.remove('open');
+  $('viewer').classList.remove('active');
+  $('library').classList.add('active');
+  renderLibrary();
+}
+const save = () => S.map && store.putMap(S.map);
+
+// ---------- view transform ----------
+const dpr = () => window.devicePixelRatio || 1;
+function resize() {
+  const r = canvas.getBoundingClientRect();
+  canvas.width = Math.round(r.width * dpr());
+  canvas.height = Math.round(r.height * dpr());
+  S.dirty = true;
+}
+function fitView() {
+  const r = canvas.getBoundingClientRect();
+  const s = Math.min(r.width / S.map.width, r.height / S.map.height) * 0.95;
+  S.view = { s, tx: (r.width - S.map.width * s) / 2, ty: (r.height - S.map.height * s) / 2 };
+  S.dirty = true;
+}
+const toScreen = (px, py) => [px * S.view.s + S.view.tx, py * S.view.s + S.view.ty];
+const toImage = (sx, sy) => [(sx - S.view.tx) / S.view.s, (sy - S.view.ty) / S.view.s];
+function zoomAt(factor, sx, sy) {
+  const r = canvas.getBoundingClientRect();
+  const minS = Math.min(r.width / S.map.width, r.height / S.map.height) * 0.5;
+  const ns = Math.min(Math.max(S.view.s * factor, minS), 20);
+  const f = ns / S.view.s;
+  S.view.tx = sx - (sx - S.view.tx) * f;
+  S.view.ty = sy - (sy - S.view.ty) * f;
+  S.view.s = ns;
+  S.dirty = true;
+}
+function centerOn(px, py) {
+  const r = canvas.getBoundingClientRect();
+  S.view.tx = r.width / 2 - px * S.view.s;
+  S.view.ty = r.height / 2 - py * S.view.s;
+  S.dirty = true;
+}
+const center = () => { const r = canvas.getBoundingClientRect(); return toImage(r.width / 2, r.height / 2); };
+
+// ================================================================
+// Rendering
+// ================================================================
+const COLORS = ['#d9412b', '#2b7de0', '#2f9e44', '#9c36b5', '#e0702b', '#1d1f1c'];
+function draw() {
+  requestAnimationFrame(draw);
+  if (!S.map || !S.dirty) return;
+  S.dirty = false;
+  const k = dpr();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(k * S.view.s, 0, 0, k * S.view.s, k * S.view.tx, k * S.view.ty);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.shadowColor = '#0004'; ctx.shadowBlur = 8 / S.view.s;
+  ctx.drawImage(S.img, 0, 0);
+  ctx.shadowBlur = 0;
+  ctx.setTransform(k, 0, 0, k, 0, 0); // screen-space overlays
+
+  const g = S.geo;
+  const llToScreen = (ll) => toScreen(...g.toPx(ll[0], ll[1]));
+  if (g) {
+    for (const f of S.map.features) {
+      if (f.type === 'pin') drawPin(llToScreen(f.coords[0]), f.color, f.name);
+      else drawLine(f.coords.map(llToScreen), f.color, 4);
+    }
+    if (S.track) drawLine(S.track.coords.map(llToScreen), S.track.color, 4);
+  }
+  // measuring line
+  if (S.mode === 'measure' && S.measure.length) {
+    const pts = S.measure.map((p) => (g ? llToScreen(p) : toScreen(...p)));
+    if (pts.length >= 3) {
+      ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p))); ctx.closePath();
+      ctx.fillStyle = '#e0702b22'; ctx.fill();
+    }
+    drawLine(pts, '#e0702b', 3, [8, 6]);
+    pts.forEach((p) => dot(p, 5, '#fff', '#e0702b'));
+  }
+  // calibration points
+  if (S.mode === 'calibrate' || !g) {
+    S.calPoints.forEach((p, i) => {
+      const [x, y] = toScreen(p.px, p.py);
+      ctx.strokeStyle = '#d9412b'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 10, 0, 7); ctx.moveTo(x - 15, y); ctx.lineTo(x + 15, y); ctx.moveTo(x, y - 15); ctx.lineTo(x, y + 15); ctx.stroke();
+      label([x + 12, y - 12], String(i + 1));
+    });
+  }
+  // GPS position
+  if (g && S.pos) {
+    const [px, py] = g.toPx(S.pos.lat, S.pos.lon);
+    const [x, y] = toScreen(px, py);
+    const accR = S.pos.acc * g.pxPerMeter(S.pos.lat, S.pos.lon) * S.view.s;
+    ctx.fillStyle = '#2b7de022'; ctx.strokeStyle = '#2b7de066'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(x, y, Math.max(accR, 0), 0, 7); ctx.fill(); ctx.stroke();
+    if (S.pos.heading != null && !isNaN(S.pos.heading)) {
+      const h = rad(S.pos.heading) - Math.PI / 2;
+      ctx.fillStyle = '#2b7de0aa';
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, 30, h - 0.4, h + 0.4); ctx.closePath(); ctx.fill();
+    }
+    dot([x, y], 8, '#2b7de0', '#fff', 3);
+    const off = px < 0 || py < 0 || px > S.map.width || py > S.map.height;
+    $('offMap').classList.toggle('hidden', !off);
+  } else $('offMap').classList.add('hidden');
+  updateReadout();
+}
+function dot([x, y], r, fill, stroke, w = 2) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7);
+  ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = w; ctx.strokeStyle = stroke; ctx.stroke();
+}
+function drawLine(pts, color, w, dash = []) {
+  if (pts.length < 2) return;
+  ctx.setLineDash(dash); ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(...p) : ctx.moveTo(...p)));
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = w + 3; ctx.stroke();
+  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.stroke();
+  ctx.setLineDash([]);
+}
+function drawPin([x, y], color, name) {
+  ctx.fillStyle = color; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.bezierCurveTo(x - 4, y - 10, x - 11, y - 14, x - 11, y - 22);
+  ctx.arc(x, y - 22, 11, Math.PI, 0);
+  ctx.bezierCurveTo(x + 11, y - 14, x + 4, y - 10, x, y);
+  ctx.fill(); ctx.stroke();
+  dot([x, y - 22], 4, '#fff', '#fff', 0);
+  if (name && S.view.s > 0.15) label([x + 13, y - 22], name);
+}
+function label([x, y], text) {
+  ctx.font = '600 12px system-ui, sans-serif';
+  ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.fillStyle = '#1d1f1c';
+  ctx.strokeText(text, x, y + 4); ctx.fillText(text, x, y + 4);
+}
+function updateReadout() {
+  const c = center();
+  let txt = '';
+  if (S.geo) {
+    const [lat, lon] = S.geo.toLL(...c);
+    txt = `✛ ${fmtLL(lat, lon)}`;
+    if (S.pos) txt += `  ·  ${fmtDist(haversine([S.pos.lat, S.pos.lon], [lat, lon]))} from you`;
+  } else txt = 'Not georeferenced';
+  if (S.track) txt = `● REC ${fmtDist(pathLength(S.track.coords))}  ·  ` + txt;
+  const el = $('coordReadout');
+  if (el.textContent !== txt) el.textContent = txt;
+}
+
+// ================================================================
+// Gestures: pan, pinch, wheel, double-tap, tap
+// ================================================================
+const pointers = new Map();
+let gesture = null, lastTap = 0;
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
+  if (pointers.size === 1) gesture = { start: [e.offsetX, e.offsetY], t: Date.now(), moved: false };
+  else gesture = { ...gesture, moved: true };
+  S.follow = false; $('btnLocate').classList.remove('on');
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = [...pointers.values()];
+  const old = pointers.get(e.pointerId);
+  pointers.set(e.pointerId, [e.offsetX, e.offsetY]);
+  if (pointers.size === 1) {
+    S.view.tx += e.offsetX - old[0]; S.view.ty += e.offsetY - old[1];
+    if (gesture && Math.hypot(e.offsetX - gesture.start[0], e.offsetY - gesture.start[1]) > 8) gesture.moved = true;
+  } else if (pointers.size === 2) {
+    const cur = [...pointers.values()];
+    const d0 = Math.hypot(prev[0][0] - prev[1][0], prev[0][1] - prev[1][1]);
+    const d1 = Math.hypot(cur[0][0] - cur[1][0], cur[0][1] - cur[1][1]);
+    const m0 = [(prev[0][0] + prev[1][0]) / 2, (prev[0][1] + prev[1][1]) / 2];
+    const m1 = [(cur[0][0] + cur[1][0]) / 2, (cur[0][1] + cur[1][1]) / 2];
+    S.view.tx += m1[0] - m0[0]; S.view.ty += m1[1] - m0[1];
+    if (d0 > 0) zoomAt(d1 / d0, m1[0], m1[1]);
+  }
+  S.dirty = true;
+});
+const endPointer = (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (pointers.size === 0 && gesture && !gesture.moved && Date.now() - gesture.t < 400) {
+    const now = Date.now();
+    if (S.mode === 'view' && now - lastTap < 300) { zoomAt(2, e.offsetX, e.offsetY); lastTap = 0; }
+    else { lastTap = now; onTap(e.offsetX, e.offsetY); }
+  }
+  if (pointers.size === 0) gesture = null;
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  zoomAt(Math.exp(-e.deltaY * 0.0015), e.offsetX, e.offsetY);
+}, { passive: false });
+
+function onTap(sx, sy) {
+  const [px, py] = toImage(sx, sy);
+  if (S.mode === 'measure') {
+    S.measure.push(S.geo ? S.geo.toLL(px, py) : [px, py]);
+    updateMeasure();
+  } else if (S.mode === 'calibrate') {
+    addCalPoint(px, py);
+  } else if (S.geo) {
+    // hit-test pins
+    const hit = S.map.features.filter((f) => f.type === 'pin').find((f) => {
+      const [x, y] = toScreen(...S.geo.toPx(...f.coords[0]));
+      return Math.hypot(x - sx, y - 22 - sy) < 18;
+    });
+    if (hit) editFeature(hit);
+  }
+  S.dirty = true;
+}
+
+// ================================================================
+// GPS
+// ================================================================
+function startGps() {
+  if (!('geolocation' in navigator)) { toast('GPS not available on this device'); return; }
+  watchId = navigator.geolocation.watchPosition((p) => {
+    S.pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, heading: p.coords.heading };
+    if (S.track && p.coords.accuracy < 50) {
+      const pts = S.track.coords, last = pts[pts.length - 1];
+      if (!last || haversine(last, [S.pos.lat, S.pos.lon]) > 5) {
+        pts.push([S.pos.lat, S.pos.lon]);
+        S.track.times.push(new Date(p.timestamp).toISOString());
+        if (pts.length % 10 === 0) save();
+      }
+    }
+    if (S.follow && S.geo) centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon));
+    S.dirty = true;
+  }, (err) => toast('GPS: ' + err.message), { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+}
+function stopGps() {
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null; S.pos = null;
+}
+
+// ================================================================
+// Features (pins, tracks, lines)
+// ================================================================
+async function addPin() {
+  if (!S.geo) return toast('Calibrate this map first');
+  const opts = [{ label: 'Cancel', value: 'no' }, { label: 'At crosshair', value: 'center', cls: 'primary' }];
+  if (S.pos) opts.splice(1, 0, { label: 'At my location', value: 'gps', cls: 'primary' });
+  const n = S.map.features.filter((f) => f.type === 'pin').length + 1;
+  const r = await dialog({ title: 'Add pin', fields: [{ name: 'name', label: 'Name', value: `Pin ${n}` }, { name: 'note', label: 'Note', type: 'textarea', value: '' }], buttons: opts });
+  if (r.button !== 'gps' && r.button !== 'center') return;
+  const ll = r.button === 'gps' ? [S.pos.lat, S.pos.lon] : S.geo.toLL(...center());
+  S.map.features.push({ id: uid(), type: 'pin', name: r.values.name || `Pin ${n}`, note: r.values.note, color: COLORS[0], coords: [ll], created: Date.now() });
+  await save(); S.dirty = true; renderFeatures();
+}
+
+async function editFeature(f) {
+  const info = f.type === 'pin'
+    ? `<p><small>${fmtLL(...f.coords[0])}${S.pos ? ' · ' + fmtDist(haversine([S.pos.lat, S.pos.lon], f.coords[0])) + ' away' : ''}</small></p>`
+    : `<p><small>${f.coords.length} points · ${fmtDist(pathLength(f.coords))}</small></p>`;
+  const r = await dialog({
+    title: f.type === 'pin' ? 'Pin' : f.type === 'track' ? 'Track' : 'Line',
+    html: info + `<p>${COLORS.map((c) => `<label style="display:inline-block;margin-right:.4rem"><input type="radio" name="color" value="${c}" ${c === f.color ? 'checked' : ''} style="width:auto"> <span style="color:${c}">●</span></label>`).join('')}</p>`,
+    fields: [{ name: 'name', label: 'Name', value: f.name }, { name: 'note', label: 'Note', type: 'textarea', value: f.note || '' }],
+    buttons: [{ label: 'Delete', value: 'del', cls: 'danger' }, { label: 'Go to', value: 'go' }, { label: 'Cancel', value: 'no' }, { label: 'Save', value: 'ok', cls: 'primary' }],
+  });
+  if (r.button === 'del') {
+    if (await confirmDlg('Delete?', `Delete "${f.name}"?`)) S.map.features = S.map.features.filter((x) => x !== f);
+  } else if (r.button === 'ok') {
+    f.name = r.values.name || f.name; f.note = r.values.note; f.color = r.values.color || f.color;
+  } else if (r.button === 'go') {
+    const c = f.coords[Math.floor(f.coords.length / 2)];
+    centerOn(...S.geo.toPx(...c)); $('drawer').classList.remove('open');
+  }
+  await save(); S.dirty = true; renderFeatures();
+}
+
+function renderFeatures() {
+  const fs = S.map?.features || [];
+  $('featureList').innerHTML = fs.length ? fs.map((f) => `
+    <div class="feature" data-id="${f.id}">
+      <span class="dot" style="background:${f.color}"></span>
+      <div class="info"><b>${f.type === 'pin' ? '📍' : '〰'} ${esc(f.name)}</b>
+        <small>${f.type === 'pin' ? fmtLL(...f.coords[0]) : fmtDist(pathLength(f.coords))}</small></div>
+    </div>`).join('') : '<p class="hint">No pins or tracks on this map yet.</p>';
+  $('featureList').querySelectorAll('.feature').forEach((el) => {
+    el.querySelector('.info').onclick = () => editFeature(fs.find((f) => f.id === el.dataset.id));
+  });
+}
+
+async function toggleTrack() {
+  if (S.track) return stopTrack();
+  if (!S.geo) return toast('Calibrate this map first');
+  S.track = { id: uid(), type: 'track', name: `Track ${new Date().toLocaleString()}`, color: COLORS[1], coords: [], times: [], created: Date.now() };
+  S.map.features.push(S.track);
+  $('btnTrack').classList.add('rec'); $('trackLabel').textContent = 'Stop';
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
+  toast('Recording track. Keep the app open.');
+}
+async function stopTrack() {
+  const t = S.track;
+  S.track = null;
+  $('btnTrack').classList.remove('rec'); $('trackLabel').textContent = 'Track';
+  wakeLock?.release?.(); wakeLock = null;
+  if (t.coords.length < 2) {
+    S.map.features = S.map.features.filter((f) => f !== t);
+    toast('Track discarded (too short)');
+  } else toast(`Track saved: ${fmtDist(pathLength(t.coords))}`);
+  await save(); S.dirty = true; renderFeatures();
+}
+
+// ================================================================
+// Measure tool
+// ================================================================
+function updateMeasure() {
+  const p = S.measure;
+  let t;
+  if (!S.geo) t = 'Calibrate the map to measure real distances';
+  else if (p.length < 2) t = 'Tap the map to add points';
+  else {
+    t = `Distance: <b>${fmtDist(pathLength(p))}</b>`;
+    if (p.length >= 3) t += ` · Area: <b>${fmtArea(polygonArea(p))}</b>`;
+  }
+  $('measureText').innerHTML = t;
+  $('mSave').disabled = !S.geo || p.length < 2;
+}
+
+// ================================================================
+// Manual calibration (for maps without embedded georeference)
+// ================================================================
+function updateCal() {
+  const n = S.calPoints.length;
+  const g = buildGeo(S.calPoints);
+  let t = `Tap a spot on the map whose coordinates you know (crossroads, summit, your current spot). Points: <b>${n}</b>, at least 3 needed.`;
+  if (g) t += `<br>Fit error: <b>${g.rms.toFixed(1)} px</b>${g.rms > 20 ? ' (high, check your points)' : ''}`;
+  $('calText').innerHTML = t;
+  $('calDone').disabled = !g;
+}
+async function addCalPoint(px, py) {
+  const btns = [{ label: 'Cancel', value: 'no' }];
+  if (S.pos) btns.push({ label: 'Use my GPS', value: 'gps' });
+  btns.push({ label: 'Add', value: 'ok', cls: 'primary' });
+  const r = await dialog({
+    title: `Control point ${S.calPoints.length + 1}`,
+    html: '<p><small>Enter decimal degrees (e.g. 45.5231, -122.6765), or paste "lat, lon" into Latitude.</small></p>',
+    fields: [{ name: 'lat', label: 'Latitude', value: '' }, { name: 'lon', label: 'Longitude', value: '' }],
+    buttons: btns,
+  });
+  let lat, lon;
+  if (r.button === 'gps') { lat = S.pos.lat; lon = S.pos.lon; }
+  else if (r.button === 'ok') {
+    const both = r.values.lat.split(/[,\s]+/).filter(Boolean);
+    lat = parseFloat(both[0]); lon = both.length > 1 ? parseFloat(both[1]) : parseFloat(r.values.lon);
+  } else return;
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return toast('Invalid coordinates');
+  S.calPoints.push({ px, py, lat, lon });
+  updateCal(); S.dirty = true;
+}
+
+// ================================================================
+// Modes
+// ================================================================
+function setMode(mode) {
+  S.mode = mode;
+  $('measurePanel').classList.toggle('hidden', mode !== 'measure');
+  $('calPanel').classList.toggle('hidden', mode !== 'calibrate');
+  $('btnMeasure').classList.toggle('on', mode === 'measure');
+  $('btnCalibrate').classList.toggle('on', mode === 'calibrate');
+  $('crosshair').classList.toggle('hidden', mode === 'calibrate');
+  if (mode === 'measure') { S.measure = []; updateMeasure(); }
+  if (mode === 'calibrate') { S.calPoints = []; updateCal(); }
+  S.dirty = true;
+}
+
+async function importFeatures(file) {
+  if (!S.geo) return toast('Calibrate this map first');
+  try {
+    const fs = await readFeatureFile(file);
+    if (!fs.length) return toast('No pins, lines or tracks found in that file');
+    const [mw, mh] = [S.map.width, S.map.height];
+    const outside = fs.filter((f) => f.coords.every((c) => {
+      const [x, y] = S.geo.toPx(...c);
+      return x < 0 || y < 0 || x > mw || y > mh;
+    })).length;
+    S.map.features.push(...fs);
+    await save(); S.dirty = true; renderFeatures();
+    toast(`Imported ${fs.length} item${fs.length === 1 ? '' : 's'}` + (outside ? ` (${outside} outside this map)` : ''), 3500);
+  } catch (e) {
+    console.error(e);
+    toast('Import failed: ' + (e.message || e));
+  }
+}
+
+// ================================================================
+// Export (GPX / KML)
+// ================================================================
+async function exportFeatures() {
+  if (!S.map.features.length) return toast('Nothing to export yet');
+  const r = await dialog({
+    title: 'Export pins & tracks',
+    html: `<p><small>${S.map.features.length} items from "${esc(S.map.name)}"</small></p>`,
+    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'KML', value: 'kml' }, { label: 'GPX', value: 'gpx', cls: 'primary' }],
+  });
+  if (r.button === 'gpx') exportGpx();
+  if (r.button === 'kml') exportKml();
+}
+const fileBase = () => S.map.name.replace(/[^\w-]+/g, '_');
+
+function exportKml() {
+  const x = (s) => esc(s);
+  const abgr = (hex) => 'ff' + hex.slice(5, 7) + hex.slice(3, 5) + hex.slice(1, 3);
+  const pms = S.map.features.map((f) => {
+    const style = `<Style><IconStyle><color>${abgr(f.color)}</color></IconStyle><LineStyle><color>${abgr(f.color)}</color><width>3</width></LineStyle></Style>`;
+    const coords = f.coords.map(([lat, lon]) => `${lon},${lat}`).join(' ');
+    const geom = f.type === 'pin' ? `<Point><coordinates>${coords}</coordinates></Point>` : `<LineString><tessellate>1</tessellate><coordinates>${coords}</coordinates></LineString>`;
+    return `  <Placemark><name>${x(f.name)}</name>${f.note ? `<description>${x(f.note)}</description>` : ''}${style}${geom}</Placemark>`;
+  }).join('\n');
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n<Document><name>${x(S.map.name)}</name>\n${pms}\n</Document>\n</kml>\n`;
+  download(`${fileBase()}.kml`, kml, 'application/vnd.google-earth.kml+xml');
+}
+
+function exportGpx() {
+  const fs = S.map.features;
+  const x = (s) => esc(s);
+  const wpts = fs.filter((f) => f.type === 'pin').map((f) =>
+    `  <wpt lat="${f.coords[0][0]}" lon="${f.coords[0][1]}"><name>${x(f.name)}</name>${f.note ? `<desc>${x(f.note)}</desc>` : ''}<time>${new Date(f.created).toISOString()}</time></wpt>`).join('\n');
+  const trks = fs.filter((f) => f.type !== 'pin').map((f) =>
+    `  <trk><name>${x(f.name)}</name><trkseg>\n${f.coords.map((c, i) => `    <trkpt lat="${c[0]}" lon="${c[1]}">${f.times?.[i] ? `<time>${f.times[i]}</time>` : ''}</trkpt>`).join('\n')}\n  </trkseg></trk>`).join('\n');
+  const gpx = `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="FieldMap" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${x(S.map.name)}</name></metadata>\n${wpts}\n${trks}\n</gpx>\n`;
+  download(`${fileBase()}.gpx`, gpx, 'application/gpx+xml');
+}
+
+// ================================================================
+// Wiring
+// ================================================================
+function wire() {
+  // iOS greys out files whose type it can't map from `accept` (.kmz, .gpx, .kml…), so let it show everything.
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isIOS) { $('fileInput').removeAttribute('accept'); $('featInput').removeAttribute('accept'); }
+  $('fileInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) handleImport(f); };
+  const unitsBtn = $('btnUnits');
+  const setUnitsLabel = () => (unitsBtn.textContent = metric ? 'km' : 'mi');
+  setUnitsLabel();
+  unitsBtn.onclick = () => { metric = !metric; localStorage.setItem('units', metric ? 'metric' : 'imperial'); setUnitsLabel(); };
+
+  $('btnBack').onclick = closeMap;
+  $('btnFeatures').onclick = () => { renderFeatures(); $('drawer').classList.add('open'); };
+  $('drawerClose').onclick = () => $('drawer').classList.remove('open');
+  $('btnLocate').onclick = () => {
+    if (!S.geo) return toast('Calibrate this map first');
+    if (!S.pos) return toast('Waiting for GPS fix…');
+    S.follow = true; $('btnLocate').classList.add('on');
+    centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon));
+  };
+  const zoomCenter = (f) => { const r = canvas.getBoundingClientRect(); zoomAt(f, r.width / 2, r.height / 2); };
+  $('btnZoomIn').onclick = () => zoomCenter(1.6);
+  $('btnZoomOut').onclick = () => zoomCenter(1 / 1.6);
+
+  $('btnPin').onclick = addPin;
+  $('btnTrack').onclick = toggleTrack;
+  $('btnMeasure').onclick = () => setMode(S.mode === 'measure' ? 'view' : 'measure');
+  $('btnExport').onclick = exportFeatures;
+  $('featInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importFeatures(f); };
+  $('btnCalibrate').onclick = async () => {
+    if (S.mode === 'calibrate') return setMode('view');
+    if (S.geo) {
+      const ok = await confirmDlg('Recalibrate map?', S.map.geoSource === 'pdf'
+        ? 'This map already has a georeference from the PDF. Replace it with your own control points?'
+        : 'Replace the existing calibration with new control points?', 'Recalibrate');
+      if (!ok) return;
+    }
+    setMode('calibrate');
+  };
+
+  $('mUndo').onclick = () => { S.measure.pop(); updateMeasure(); S.dirty = true; };
+  $('mClear').onclick = () => { S.measure = []; updateMeasure(); S.dirty = true; };
+  $('mDone').onclick = () => setMode('view');
+  $('mSave').onclick = async () => {
+    S.map.features.push({ id: uid(), type: 'line', name: `Line ${fmtDist(pathLength(S.measure))}`, color: COLORS[4], coords: [...S.measure], created: Date.now() });
+    await save(); toast('Line saved'); setMode('view');
+  };
+
+  $('calUndo').onclick = () => { S.calPoints.pop(); updateCal(); S.dirty = true; };
+  $('calCancel').onclick = () => setMode('view');
+  $('calDone').onclick = async () => {
+    S.map.geoPoints = S.calPoints.map((p) => ({ ...p }));
+    S.map.geoSource = 'manual';
+    S.geo = buildGeo(S.map.geoPoints);
+    await save(); setMode('view'); toast('Map calibrated ✓');
+  };
+
+  window.addEventListener('resize', () => S.map && resize());
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'visible' && S.track && !wakeLock) {
+      try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* ignore */ }
+    }
+  });
+}
+
+// ================================================================
+// Boot
+// ================================================================
+(async () => {
+  await store.open();
+  wire();
+  renderLibrary();
+  requestAnimationFrame(draw);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.storage?.persist?.();
+})();

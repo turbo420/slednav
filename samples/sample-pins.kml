@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+<Style id="s1"><LineStyle><color>ffb5369c</color></LineStyle></Style>
+<StyleMap id="m1"><Pair><key>normal</key><styleUrl>#s2</styleUrl></Pair></StyleMap>
+<Style id="s2"><LineStyle><color>ff449e2f</color></LineStyle></Style>
+<Placemark><name>Trailhead</name><description><![CDATA[<b>Parking</b> for 10 cars]]></description><Point><coordinates>-122.690,45.505,0</coordinates></Point></Placemark>
+<Placemark><name>Loop trail</name><styleUrl>#m1</styleUrl><LineString><coordinates>-122.690,45.505 -122.680,45.512 -122.668,45.515 -122.660,45.524</coordinates></LineString></Placemark>
+<Placemark><name>Campsite area</name><Polygon><outerBoundaryIs><LinearRing><coordinates>-122.665,45.520 -122.658,45.520 -122.658,45.526 -122.665,45.526 -122.665,45.520</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
+</Document></kml>
