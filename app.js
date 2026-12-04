@@ -869,28 +869,31 @@ function drawPin([x, y], color, name) {
   dot([x, y - 22], 4, '#fff', '#fff', 0);
   if (name && S.view.s > 0.15) label([x + 13, y - 22], name);
 }
-// Snowmobile icon (side view, facing left). `dark` colours the ski, track and seat.
-const sledSvg = (dark) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 40" width="64" height="40" aria-hidden="true">
-  <path d="M30 37 H9 Q3 37 3 32" fill="none" stroke="${dark}" stroke-width="3" stroke-linecap="round"/>
-  <path d="M15 26 L17 37" stroke="${dark}" stroke-width="3" stroke-linecap="round"/>
-  <rect x="25" y="26" width="36" height="10" rx="5" fill="${dark}"/>
-  <circle cx="30.5" cy="31" r="2.3" fill="#9aa4b2"/><circle cx="38.5" cy="31" r="2.3" fill="#9aa4b2"/>
-  <circle cx="46.5" cy="31" r="2.3" fill="#9aa4b2"/><circle cx="55.5" cy="31" r="2.3" fill="#9aa4b2"/>
-  <path d="M5 24 Q6 17 16 15 L24 14 L32 16 L46 17 L60 19 L61 26 L9 27 Q5 27 5 24 Z" fill="#ff6b1a"/>
-  <path d="M7 23 L28 23" stroke="#fff" stroke-width="1.6" opacity=".8"/>
-  <path d="M20 15 L25 5 L30 6 L28 15 Z" fill="#9fd3ff"/>
-  <path d="M29 9 L35 7" stroke="${dark}" stroke-width="2.4" stroke-linecap="round"/>
-  <path d="M33 16 Q35 12 45 12.5 L58 15 L59 18.5 L33 17.5 Z" fill="${dark}"/>
+// Sled badge icon: a snowmobile silhouette (facing left) inside a circle.
+// `disc` fills the circle, `sled` the snowmobile; any CSS colour works, including currentColor / var().
+const sledSvg = (disc, sled) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
+  <circle cx="32" cy="32" r="31" style="fill:${disc}"/>
+  <g transform="translate(9 17) scale(0.72)">
+    <path d="M30 36.5 H9 Q3.5 36.5 3.5 31.5" fill="none" stroke-width="3.5" stroke-linecap="round" style="stroke:${sled}"/>
+    <path d="M16 27 L17.5 36" stroke-width="3.5" stroke-linecap="round" style="stroke:${sled}"/>
+    <path d="M5 25.5 Q5 18 16 16 L21 15.3 L25.5 5 L31 6 L29.5 14.5 L34 13 Q38 11 48 12 L60 15 L62 22 L62 27 L10 28 Q5 28 5 25.5 Z" style="fill:${sled}"/>
+    <rect x="25" y="29.5" width="37" height="8" rx="4" style="fill:${sled}"/>
+    ${[30.5, 38.5, 46.5, 55.5].map((cx) => `<circle cx="${cx}" cy="33.5" r="1.9" style="fill:${disc}"/>`).join('')}
+  </g>
 </svg>`;
 const sledImg = new Image();
 sledImg.onload = () => { S.dirty = true; };
-sledImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sledSvg('#1d2433'));
+sledImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sledSvg('#ff6b1a', '#ffffff'));
 
 function drawTruck([x, y]) {
-  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#ff6b1a'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.roundRect(x - 22, y - 16, 44, 32, 9); ctx.fill(); ctx.stroke();
-  if (sledImg.complete && sledImg.naturalWidth) ctx.drawImage(sledImg, x - 19, y - 12, 38, 24);
-  if (S.view.s > 0.1) label([x + 25, y], 'Sled');
+  // white ring + soft shadow so the badge stands out on any map
+  ctx.save();
+  ctx.shadowColor = '#0006'; ctx.shadowBlur = 6; ctx.shadowOffsetY = 1;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(x, y, 20, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  if (sledImg.complete && sledImg.naturalWidth) ctx.drawImage(sledImg, x - 17, y - 17, 34, 34);
+  if (S.view.s > 0.1) label([x + 24, y], 'Sled');
 }
 function label([x, y], text) {
   ctx.font = '600 12px system-ui, sans-serif';
@@ -1729,7 +1732,7 @@ function wire() {
     else if (!S.pos) { e.preventDefault(); toast('No GPS fix yet'); }
   };
   $('btnTruck').onclick = truckButton;
-  $('btnTruck').querySelector('span').innerHTML = sledSvg('currentColor');
+  $('btnTruck').querySelector('span').innerHTML = sledSvg('currentColor', 'var(--bar)');
   $('btnMore').onclick = moreMenu;
   $('btnLock').onclick = lockScreen;
   $('navStop').onclick = stopNav;
