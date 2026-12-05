@@ -867,7 +867,7 @@ function draw() {
     pts.forEach((p) => dot(p, 5, '#fff', '#e0702b'));
   }
   // calibration points
-  if (S.mode === 'calibrate' || !g) {
+  if (S.mode === 'calibrate') {
     S.calPoints.forEach((p, i) => {
       const [x, y] = toScreen(p.px, p.py);
       ctx.strokeStyle = '#d9412b'; ctx.lineWidth = 2;
@@ -1341,7 +1341,7 @@ async function openRefMap() {
   let L;
   try { L = await loadLeaflet(); } catch { toast('Real map unavailable: type coordinates instead', 4000); return; }
   if (S.mode !== 'calibrate') return;
-  refWrap.classList.remove('hidden');
+  $('refWrap').classList.remove('hidden');
   REF.on = true;
   if (!REF.map) {
     const attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
@@ -1357,16 +1357,16 @@ async function openRefMap() {
     L.control.layers(layers, null, { position: 'topright' }).addTo(REF.map);
     REF.layer = L.layerGroup().addTo(REF.map);
     REF.map.on('click', (e) => calTapRef(e.latlng.lat, e.latlng.lng));
-    refSearch.onsubmit = async (e) => {
+    $('refSearch').onsubmit = async (e) => {
       e.preventDefault();
-      const q = refQ.value.trim();
+      const q = $('refQ').value.trim();
       if (!q) return;
       try {
         const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q));
         const hit = (await res.json())[0];
         if (!hit) return toast('Place not found');
         REF.map.setView([+hit.lat, +hit.lon], 13);
-        refQ.blur();
+        $('refQ').blur();
       } catch { toast('Search failed'); }
     };
   }
@@ -1383,8 +1383,8 @@ async function openRefMap() {
 }
 function closeRefMap() {
   REF.on = false;
-  refWrap.classList.add('hidden');
-  requestAnimationFrame(resize);
+  $('refWrap').classList.add('hidden');
+  requestAnimationFrame(() => { resize(); fitView(); });
 }
 function refMarkers() {
   if (!REF.map) return;
@@ -1432,7 +1432,7 @@ function setMode(mode) {
   if (mode === 'measure') { S.measure = []; updateMeasure(); }
   document.body.classList.toggle('calibrating', mode === 'calibrate');
   if (mode === 'calibrate') { S.calPoints = []; S.calPend = null; updateCal(); openRefMap(); }
-  else if (REF.on) closeRefMap();
+  else { S.calPoints = []; S.calPend = null; if (REF.on) closeRefMap(); }
   S.dirty = true;
 }
 
