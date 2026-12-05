@@ -24,7 +24,7 @@ Share → Add to Home Screen.
   you're riding, or the way the phone faces when you're stopped (tap ◎ to turn on the compass). Prefer the classic blue dot? Settings → My location marker.
 - **Navigate to any pin**: a big arrow, distance and bearing. The arrow follows your direction of
   travel when moving, or the phone's compass when stopped.
-- **Meet-up pins** (More → Meet-up, or 👥 on the library screen): share your location, the
+- **Meet-up pins** (👥 Meet-up in the toolbar, or 👥 on the library screen): share your location, the
   crosshair spot or any pin by text. Friends tap the link and the spot opens in SledNav as a purple
   pin on every map, ready to **Navigate**. There's no server: the spot travels in the link's
   `#pin=` fragment, which browsers never send to a server. On iPhone a tapped link opens in Safari, so

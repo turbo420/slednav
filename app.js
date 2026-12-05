@@ -1494,7 +1494,6 @@ function setMode(mode) {
   S.mode = mode;
   $('measurePanel').classList.toggle('hidden', mode !== 'measure');
   $('calPanel').classList.toggle('hidden', mode !== 'calibrate');
-  $('btnMeasure').classList.toggle('on', mode === 'measure');
   $('crosshair').classList.toggle('hidden', mode === 'calibrate');
   if (mode === 'measure') { S.measure = []; updateMeasure(); }
   document.body.classList.toggle('calibrating', mode === 'calibrate');
@@ -2008,7 +2007,7 @@ async function openSettings() {
 // ================================================================
 async function moreMenu() {
   const items = [
-    ['meetup', '👥', 'Meet-up'], ['backup', '💾', 'Backup'], ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
+    ['measure', '📏', 'Measure'], ['backup', '💾', 'Backup'], ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
     ['import', '⬆', 'Import trails'], ['export', '⬇', 'Export'],
     ['calibrate', '🎯', 'Calibrate'], ['settings', '⚙', 'Settings'],
   ];
@@ -2018,7 +2017,7 @@ async function moreMenu() {
     buttons: [{ label: 'Close', value: 'no' }],
   });
   switch (r.button) {
-    case 'meetup': meetupMenu(); break;
+    case 'measure': setMode('measure'); break;
     case 'backup': backupMenu(); break;
     case 'lock': lockScreen(); break;
     case 'fit': S.follow = false; $('btnLocate').classList.remove('on'); fitView(); break;
@@ -2279,7 +2278,7 @@ function wire() {
 
   $('btnPin').onclick = addPin;
   $('btnTrack').onclick = toggleTrack;
-  $('btnMeasure').onclick = () => setMode(S.mode === 'measure' ? 'view' : 'measure');
+  $('btnMeet').onclick = meetupMenu;
   $('featInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importFeatures(f); };
 
   $('mUndo').onclick = () => { S.measure.pop(); updateMeasure(); S.dirty = true; };
