@@ -777,6 +777,8 @@ async function openMap(m, { quiet = false } = {}) {
   S.geo = buildGeo(m.geoPoints);
   S.img = img;
   if (oldImg && oldImg !== img) oldImg.close?.();
+  S.follow = false; $('btnLocate').classList.remove('on');   // opening a map to look at it shouldn't jump to you
+  S.wasOnMap = false;                                          // auto-switch only after you've been on this map
   $('mapTitle').textContent = m.name;
   $('library').classList.remove('active');
   $('viewer').classList.add('active');
@@ -1643,7 +1645,8 @@ function insideFrac(m, g, lat, lon) {
 }
 async function autoSwitchMap() {
   if (!settings.autoSwitch || switching || !S.map || !S.geo || !S.pos || S.mode !== 'view') return;
-  if (insideFrac(S.map, S.geo, S.pos.lat, S.pos.lon) >= 0) return;     // still on this map
+  if (insideFrac(S.map, S.geo, S.pos.lat, S.pos.lon) >= 0) { S.wasOnMap = true; return; } // still on this map
+  if (!S.wasOnMap) return;   // you opened a map you're not on (just looking): leave it alone
   if (Date.now() - lastSwitchCheck < 5000) return;
   lastSwitchCheck = Date.now();
   switching = true;
@@ -1672,6 +1675,7 @@ async function switchToMap(m) {
   // Same real-world zoom, but never smaller than "whole map on screen" (maps can differ a lot in scale)
   S.view.s = Math.max(1 / (g.pxPerMeter(S.pos.lat, S.pos.lon) * mPerPx), S.view.s);
   centerOn(...g.toPx(S.pos.lat, S.pos.lon));
+  S.wasOnMap = true;
   S.follow = follow; $('btnLocate').classList.toggle('on', !!follow);
   navigator.vibrate?.([30, 60, 30]);
   toast(`Switched to ${m.name}`, 3500);
