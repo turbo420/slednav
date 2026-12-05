@@ -828,6 +828,11 @@ function draw() {
       ctx.beginPath(); ctx.arc(x, y, 10, 0, 7); ctx.moveTo(x - 15, y); ctx.lineTo(x + 15, y); ctx.moveTo(x, y - 15); ctx.lineTo(x, y + 15); ctx.stroke();
       label([x + 12, y - 12], String(i + 1));
     });
+    if (S.calPend?.px != null) {
+      const [x, y] = toScreen(S.calPend.px, S.calPend.py);
+      ctx.strokeStyle = '#ff6b1a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(x, y, 12, 0, 7); ctx.moveTo(x - 18, y); ctx.lineTo(x + 18, y); ctx.moveTo(x, y - 18); ctx.lineTo(x, y + 18); ctx.stroke();
+    }
   }
   // Truck and navigation target
   const truck = getTruck();
@@ -1032,7 +1037,7 @@ function onTap(sx, sy) {
     S.measure.push(S.geo ? S.geo.toLL(px, py) : [px, py]);
     updateMeasure();
   } else if (S.mode === 'calibrate') {
-    addCalPoint(px, py);
+    calTapTrail(px, py);
   } else if (S.geo) {
     // hit-test pins
     const hit = S.map.features.filter((f) => f.type === 'pin').find((f) => {
@@ -1236,12 +1241,20 @@ function updateMeasure() {
 function updateCal() {
   const n = S.calPoints.length;
   const g = buildGeo(S.calPoints);
-  let t = `Tap a spot on the map whose coordinates you know (crossroads, summit, your current spot). Points: <b>${n}</b>, at least 3 needed.`;
+  let t;
+  if (!REF.on) t = `Tap a spot on the map whose coordinates you know (crossroads, summit, your current spot). Points: <b>${n}</b>, at least 3 needed.`;
+  else if (S.calPend?.px != null) t = `Now tap the <b>same spot</b> on the real map below.`;
+  else if (S.calPend?.lat != null) t = `Now tap the <b>same spot</b> on your trail map above.`;
+  else t = `Tap a spot on your trail map, then the same spot on the real map (road crossings, trailheads, bridges). Points: <b>${n}</b> of 3+, spread out.`;
   if (g) t += `<br>Fit error: <b>${g.rms.toFixed(1)} px</b>${g.rms > 20 ? ' (high, check your points)' : ''}`;
   $('calText').innerHTML = t;
   $('calDone').disabled = !g;
 }
 async function addCalPoint(px, py) {
+  if (px == null) {
+    if (S.calPend?.px == null) return toast('Tap the spot on your trail map first');
+    ({ px, py } = S.calPend);
+  }
   const btns = [{ label: 'Cancel', value: 'no' }];
   if (S.pos) btns.push({ label: 'Use my GPS', value: 'gps' });
   btns.push({ label: 'Add', value: 'ok', cls: 'primary' });
@@ -1259,7 +1272,106 @@ async function addCalPoint(px, py) {
   } else return;
   if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return toast('Invalid coordinates');
   S.calPoints.push({ px, py, lat, lon });
-  updateCal(); S.dirty = true;
+  S.calPend = null;
+  updateCal(); refMarkers(); S.dirty = true;
+}
+
+// ---- Reference map: line up the trail map against a real map (needs signal) ----
+const LEAFLET = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/';
+const REF = { L: null, map: null, layer: null, on: false };
+async function loadLeaflet() {
+  if (REF.L) return REF.L;
+  if (!document.querySelector('link[data-leaflet]')) {
+    const l = document.createElement('link');
+    l.rel = 'stylesheet'; l.href = LEAFLET + 'leaflet.css'; l.dataset.leaflet = '1';
+    document.head.appendChild(l);
+  }
+  REF.L = await import(LEAFLET + 'leaflet-src.esm.js');
+  return REF.L;
+}
+async function openRefMap() {
+  REF.on = false;
+  if (!navigator.onLine) { toast('No signal: type coordinates for each point instead', 4000); return; }
+  let L;
+  try { L = await loadLeaflet(); } catch { toast('Real map unavailable: type coordinates instead', 4000); return; }
+  if (S.mode !== 'calibrate') return;
+  refWrap.classList.remove('hidden');
+  REF.on = true;
+  if (!REF.map) {
+    const attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+    const layers = {
+      Street: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: attr }),
+      Topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, subdomains: 'abc',
+        attribution: attr + ', <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (CC-BY-SA)' }),
+      Satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        { maxZoom: 19, attribution: 'Imagery &copy; Esri' }),
+    };
+    REF.map = L.map('refMap', { zoomControl: false, layers: [layers.Street] }).setView([45, -95], 4);
+    L.control.zoom({ position: 'bottomright' }).addTo(REF.map);
+    L.control.layers(layers, null, { position: 'topright' }).addTo(REF.map);
+    REF.layer = L.layerGroup().addTo(REF.map);
+    REF.map.on('click', (e) => calTapRef(e.latlng.lat, e.latlng.lng));
+    refSearch.onsubmit = async (e) => {
+      e.preventDefault();
+      const q = refQ.value.trim();
+      if (!q) return;
+      try {
+        const res = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q));
+        const hit = (await res.json())[0];
+        if (!hit) return toast('Place not found');
+        REF.map.setView([+hit.lat, +hit.lon], 13);
+        refQ.blur();
+      } catch { toast('Search failed'); }
+    };
+  }
+  requestAnimationFrame(() => {
+    resize(); fitView(); REF.map.invalidateSize();
+    // Start where the map probably is
+    if (S.geo) REF.map.setView(S.geo.toLL(S.map.width / 2, S.map.height / 2), 12);
+    else if (S.pos) REF.map.setView([S.pos.lat, S.pos.lon], 12);
+    else navigator.geolocation?.getCurrentPosition((p) => {
+      if (REF.on && !S.calPoints.length) REF.map.setView([p.coords.latitude, p.coords.longitude], 11);
+    }, () => {}, { maximumAge: 600000, timeout: 8000 });
+  });
+  refMarkers(); updateCal();
+}
+function closeRefMap() {
+  REF.on = false;
+  refWrap.classList.add('hidden');
+  requestAnimationFrame(resize);
+}
+function refMarkers() {
+  if (!REF.map) return;
+  const L = REF.L;
+  REF.layer.clearLayers();
+  const pin = (ll, text, cls = '') => L.marker(ll, { interactive: false,
+    icon: L.divIcon({ className: '', html: `<div class="cal-pin ${cls}">${text}</div>`, iconSize: [0, 0] }) }).addTo(REF.layer);
+  S.calPoints.forEach((p, i) => pin([p.lat, p.lon], i + 1));
+  if (S.calPend?.lat != null) pin([S.calPend.lat, S.calPend.lon], S.calPoints.length + 1, 'pending');
+}
+function calPair() {
+  const p = S.calPend;
+  if (p.px == null || p.lat == null) return;
+  S.calPoints.push({ px: p.px, py: p.py, lat: p.lat, lon: p.lon });
+  S.calPend = null;
+  navigator.vibrate?.(20);
+}
+function calTapTrail(px, py) {
+  if (!REF.on) return addCalPoint(px, py);
+  if (S.calPend?.lat != null) { S.calPend.px = px; S.calPend.py = py; calPair(); }
+  else {
+    S.calPend = { px, py };
+    // With 3+ points we can guess where this spot is: bring the real map there
+    const g = buildGeo(S.calPoints);
+    if (g) REF.map.panTo(g.toLL(px, py));
+  }
+  updateCal(); refMarkers(); S.dirty = true;
+}
+function calTapRef(lat, lon) {
+  if (S.mode !== 'calibrate') return;
+  if (S.calPend?.px != null) { S.calPend.lat = lat; S.calPend.lon = lon; calPair(); }
+  else S.calPend = { lat, lon };
+  updateCal(); refMarkers(); S.dirty = true;
 }
 
 // ================================================================
@@ -1272,7 +1384,9 @@ function setMode(mode) {
   $('btnMeasure').classList.toggle('on', mode === 'measure');
   $('crosshair').classList.toggle('hidden', mode === 'calibrate');
   if (mode === 'measure') { S.measure = []; updateMeasure(); }
-  if (mode === 'calibrate') { S.calPoints = []; updateCal(); }
+  document.body.classList.toggle('calibrating', mode === 'calibrate');
+  if (mode === 'calibrate') { S.calPoints = []; S.calPend = null; updateCal(); openRefMap(); }
+  else if (REF.on) closeRefMap();
   S.dirty = true;
 }
 
@@ -1995,7 +2109,8 @@ function wire() {
     await save(); toast('Line saved'); setMode('view');
   };
 
-  $('calUndo').onclick = () => { S.calPoints.pop(); updateCal(); S.dirty = true; };
+  $('calUndo').onclick = () => { if (S.calPend) S.calPend = null; else S.calPoints.pop(); updateCal(); refMarkers(); S.dirty = true; };
+  $('calType').onclick = () => addCalPoint();
   $('calCancel').onclick = () => setMode('view');
   $('calDone').onclick = async () => {
     S.map.geoPoints = S.calPoints.map((p) => ({ ...p }));

@@ -49,7 +49,11 @@ Share → Add to Home Screen.
   once from epsg.io.
 - **KMZ overlays**, including rotated overlays and tiled ones such as Garmin Custom Maps, which are
   stitched together.
-- **Manual calibration** for any other PDF or image (More → Calibrate).
+- **Calibrate against a real map** for any other PDF or image (More → Calibrate). The screen splits: your
+  trail map on top, a real street / topo / satellite map below with place search. Tap a spot on one, then the same
+  spot on the other; 3 or more spread-out points line it up. After 3 points, tapping your map jumps the real map to
+  where it thinks that spot is. Needs signal while calibrating (everything stays on the phone, nothing is uploaded);
+  with no signal, tap ⌨ Type to enter coordinates instead. Real maps: © OpenStreetMap contributors, OpenTopoMap, Esri.
 - **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**, and **export GPX or KML**.
 
 ## Run locally

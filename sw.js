@@ -1,5 +1,5 @@
-﻿// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
-const VERSION = 'slednav-v7';
+// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
+const VERSION = 'slednav-v8';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'geo-utils.js', 'manifest.webmanifest', 'icon.svg'];
 const CDN = [
   'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs',
@@ -7,6 +7,8 @@ const CDN = [
   'https://cdn.jsdelivr.net/npm/geotiff@2.1.3/+esm',
   'https://cdn.jsdelivr.net/npm/proj4@2.12.1/+esm',
   'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js',
+  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet-src.esm.js',
+  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
 ];
 
 self.addEventListener('install', (e) => {
@@ -31,6 +33,8 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const isCdn = req.url.startsWith('https://cdn.jsdelivr.net/');
+  // Map tiles and place search (used while calibrating) go straight to the network
+  if (!isCdn && new URL(req.url).origin !== location.origin) return;
   e.respondWith((async () => {
     const c = await caches.open(VERSION);
     if (isCdn) {

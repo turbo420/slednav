@@ -89,14 +89,24 @@
           <button id="mDone" class="primary">Done</button>
         </div>
       </div>
-      <div id="calPanel" class="panel hidden">
-        <div id="calText"></div>
-        <div class="row">
-          <button id="calUndo">Undo</button>
-          <button id="calCancel">Cancel</button>
-          <button id="calDone" class="primary" disabled>Finish</button>
-        </div>
+    </div>
+
+    <!-- Calibrate: instructions + real reference map underneath the trail map -->
+    <div id="calPanel" class="panel hidden">
+      <div id="calText"></div>
+      <div class="row">
+        <button id="calUndo">Undo</button>
+        <button id="calType">&#9000; Type</button>
+        <button id="calCancel">Cancel</button>
+        <button id="calDone" class="primary" disabled>Finish</button>
       </div>
+    </div>
+    <div id="refWrap" class="refwrap hidden">
+      <div id="refMap"></div>
+      <form id="refSearch" class="ref-search">
+        <input id="refQ" type="search" placeholder="Find a town or place" enterkeyhint="search" autocomplete="off">
+        <button type="submit">Go</button>
+      </form>
     </div>
 
     <nav class="toolbar">
