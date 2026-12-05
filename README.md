@@ -16,10 +16,10 @@ Share → Add to Home Screen.
 - **Ride dashboard**: speed, ride distance, ride time, heading and elevation. Stopping a ride shows
   distance, total and moving time, average and top speed.
 - **Fuel range**: set your full-tank range in Settings. SledNav counts distance since your last
-  fill-up and warns you when the fuel left gets close to the distance back to your sled spot (or ride
+  fill-up and warns you when the fuel left gets close to the distance back to your truck spot (or ride
   start). It allows 30% for winding trails plus a 15% reserve. Tap the fuel bar when you fill up.
-- **Sled spot**: one tap on **Sled** at the trailhead saves where you unloaded. It shows on every map
-  as a snowmobile marker, and tapping Sled again offers **Navigate back**.
+- **Truck spot**: one tap on **Truck** at the trailhead saves where you parked the truck and trailer. It shows on every
+  map as an orange truck badge, and tapping Truck again offers **Navigate back**.
 - **You-are-here sled**: your position shows as a blue top-down snowmobile that turns to point the way
   you're riding, or the way the phone faces when you're stopped (tap ◎ to turn on the compass). Prefer the classic blue dot? Settings → My location marker.
 - **Navigate to any pin**: a big arrow, distance and bearing. The arrow follows your direction of
@@ -31,13 +31,13 @@ Share → Add to Home Screen.
   use **Copy** there, then **Paste from a friend** in the home-screen app. Plain `lat, lon` text
   pastes too.
 - **Backup and restore** (library screen, or More → Backup): saves every map, pin, ride,
-  setting, Sled spot and meet-up into one `SledNav-backup-YYYY-MM-DD.zip`. On iPhone, Save opens the
+  setting, Truck spot and meet-up into one `SledNav-backup-YYYY-MM-DD.zip`. On iPhone, Save opens the
   share sheet, so choose **Save to Files** (iCloud Drive) or AirDrop or email it. **Restore** either
   **merges** (adds missing maps and meet-ups and keeps this phone's settings) or **replaces all**. The
   library shows when you last backed up and moves the reminder to the top when maps, pins or rides have changed since,
   or after 14 days. SledNav also asks the phone to protect its storage from being cleared when space runs low.
 - **SOS screen**: large latitude/longitude, degrees-minutes-seconds and the **USNG/MGRS** grid
-  reference that search and rescue uses, plus accuracy, elevation and the direction to your sled spot.
+  reference that search and rescue uses, plus accuracy, elevation and the direction to your truck spot.
   Buttons: **Call 911**, **Text my location** to your emergency contact (a text can get through on
   one bar when calls can't), and **Copy coordinates**.
 - **Low battery warning** where the browser reports the battery level. iPhone Safari doesn't.

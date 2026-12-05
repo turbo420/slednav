@@ -132,8 +132,8 @@ body.theme-night #stage { background: #0b0b0f; }
 .toolbar { display: flex; background: var(--bar); padding-bottom: env(safe-area-inset-bottom); }
 .toolbar button { flex: 1; background: transparent; color: var(--bar-ink); display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: .8rem; padding: .45rem 0; border-radius: 0; min-height: 64px; }
 .toolbar button span { font-size: 1.45rem; }
-.toolbar .sled-icon { display: flex; align-items: center; height: 1.75rem; }
-.toolbar .sled-icon svg { width: 1.75rem; height: 1.75rem; }
+.toolbar .truck-icon { display: flex; align-items: center; height: 1.75rem; }
+.toolbar .truck-icon svg { width: 1.75rem; height: 1.75rem; }
 .toolbar button.on { background: #ffffff22; }
 .toolbar button.rec { background: #d6282844; }
 .toolbar button.rec b { color: #ff9b8f; }

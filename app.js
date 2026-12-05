@@ -940,21 +940,19 @@ function drawPin([x, y], color, name) {
   dot([x, y - 22], 4, '#fff', '#fff', 0);
   if (name && S.view.s > 0.15) label([x + 13, y - 22], name);
 }
-// Sled badge icon: a snowmobile silhouette (facing left) inside a circle.
-// `disc` fills the circle, `sled` the snowmobile; any CSS colour works, including currentColor / var().
-const sledSvg = (disc, sled) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
+// Truck badge icon: a pickup truck (side view, facing left) inside a circle.
+// `disc` fills the circle, `body` the truck; any CSS colour works, including currentColor / var().
+const truckSvg = (disc, body) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
   <circle cx="32" cy="32" r="31" style="fill:${disc}"/>
-  <g transform="translate(9 17) scale(0.72)">
-    <path d="M30 36.5 H9 Q3.5 36.5 3.5 31.5" fill="none" stroke-width="3.5" stroke-linecap="round" style="stroke:${sled}"/>
-    <path d="M16 27 L17.5 36" stroke-width="3.5" stroke-linecap="round" style="stroke:${sled}"/>
-    <path d="M5 25.5 Q5 18 16 16 L21 15.3 L25.5 5 L31 6 L29.5 14.5 L34 13 Q38 11 48 12 L60 15 L62 22 L62 27 L10 28 Q5 28 5 25.5 Z" style="fill:${sled}"/>
-    <rect x="25" y="29.5" width="37" height="8" rx="4" style="fill:${sled}"/>
-    ${[30.5, 38.5, 46.5, 55.5].map((cx) => `<circle cx="${cx}" cy="33.5" r="1.9" style="fill:${disc}"/>`).join('')}
+  <g transform="translate(5.6 4.8) scale(0.8)">
+    <path d="M6 34 Q6 29 11 28.5 L20 27.5 L25.5 18.5 Q26.3 17.5 27.5 17.5 L35 17.5 Q37 17.5 37 19.5 L37 26 L58 26 Q60 26 60 28 L60 39 Q60 41 58 41 L8 41 Q6 41 6 39 Z" style="fill:${body}"/>
+    <path d="M24.5 27 L28.3 20.3 L34.3 20.3 L34.3 27 Z" style="fill:${disc}"/>
+    <rect x="39.5" y="28.5" width="18" height="2" rx="1" style="fill:${disc}"/>
+    ${[17, 48].map((cx) => `<circle cx="${cx}" cy="41.5" r="6.8" stroke-width="2.6" style="fill:${body};stroke:${disc}"/><circle cx="${cx}" cy="41.5" r="2.4" style="fill:${disc}"/>`).join('')}
   </g>
-</svg>`;
-const sledImg = new Image();
-sledImg.onload = () => { S.dirty = true; };
-sledImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(sledSvg('#ff6b1a', '#ffffff'));
+</svg>`;const truckImg = new Image();
+truckImg.onload = () => { S.dirty = true; };
+truckImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(truckSvg('#ff6b1a', '#ffffff'));
 
 /** Which way the "you are here" sled points: travel direction when moving, else compass, else last course. */
 function myHeading() {
@@ -962,7 +960,7 @@ function myHeading() {
   return S.compass ?? S.course ?? 0;
 }
 
-/** "You are here": a top-down snowmobile (blue, so it never looks like the orange Sled-spot badge). */
+/** "You are here": a top-down snowmobile (blue, so it never looks like the orange Truck badge). */
 // Classic blue dot with a faint direction cone
 function drawDot(x, y, headingDeg) {
   if (S.course != null || S.compass != null) {
@@ -1025,8 +1023,8 @@ function drawTruck([x, y]) {
   ctx.fillStyle = '#fff';
   ctx.beginPath(); ctx.arc(x, y, 20, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
-  if (sledImg.complete && sledImg.naturalWidth) ctx.drawImage(sledImg, x - 17, y - 17, 34, 34);
-  if (S.view.s > 0.1) label([x + 24, y], 'Sled');
+  if (truckImg.complete && truckImg.naturalWidth) ctx.drawImage(truckImg, x - 17, y - 17, 34, 34);
+  if (S.view.s > 0.1) label([x + 24, y], 'Truck');
 }
 function label([x, y], text) {
   ctx.font = '600 12px system-ui, sans-serif';
@@ -1577,21 +1575,21 @@ async function truckButton() {
     if (!S.pos) return toast('Waiting for GPS fix…');
     localStorage.setItem(TRUCK_KEY, JSON.stringify({ lat: S.pos.lat, lon: S.pos.lon, t: Date.now() }));
     S.dirty = true;
-    return toast('Sled spot saved here. Tap Sled again to navigate back.', 3500);
+    return toast('Truck spot saved here. Tap Truck again to navigate back.', 3500);
   }
   const away = S.pos ? ` · ${fmtDist(haversine([S.pos.lat, S.pos.lon], [truck.lat, truck.lon]))} away` : '';
   const r = await dialog({
-    title: 'Sled',
+    title: 'Truck',
     html: `<p><small>Saved ${new Date(truck.t).toLocaleString()}${away}</small></p>`,
-    buttons: [{ label: 'Remove', value: 'del', cls: 'danger' }, { label: 'Move sled spot here', value: 'move' }, { label: 'Cancel', value: 'no' }, { label: 'Navigate back', value: 'nav', cls: 'primary' }],
+    buttons: [{ label: 'Remove', value: 'del', cls: 'danger' }, { label: 'Move truck spot here', value: 'move' }, { label: 'Cancel', value: 'no' }, { label: 'Navigate back', value: 'nav', cls: 'primary' }],
   });
-  if (r.button === 'nav') startNav({ name: 'Sled', lat: truck.lat, lon: truck.lon, truck: true });
+  if (r.button === 'nav') startNav({ name: 'Truck', lat: truck.lat, lon: truck.lon, truck: true });
   if (r.button === 'move') {
     if (!S.pos) return toast('Waiting for GPS fix…');
     localStorage.setItem(TRUCK_KEY, JSON.stringify({ lat: S.pos.lat, lon: S.pos.lon, t: Date.now() }));
-    toast('Sled spot moved to your location');
+    toast('Truck spot moved to your location');
   }
-  if (r.button === 'del' && await confirmDlg('Remove sled spot?', 'Remove the saved sled location?', 'Remove')) {
+  if (r.button === 'del' && await confirmDlg('Remove truck spot?', 'Remove the saved truck location?', 'Remove')) {
     localStorage.removeItem(TRUCK_KEY);
     if (S.nav?.truck) stopNav();
   }
@@ -1863,7 +1861,7 @@ function checkFuel() {
   const home = truck ? [truck.lat, truck.lon] : S.track?.coords[0];
   const back = home && S.pos ? haversine([S.pos.lat, S.pos.lon], home) * 1.3 : null;
   const low = back != null ? left < back + settings.fuelRange * 0.15 : pct < 25;
-  $('fuelText').textContent = `⛽ ~${fmtDist(left)} left` + (back != null ? ` · ${truck ? 'sled' : 'start'} ~${fmtDist(back)}` : '');
+  $('fuelText').textContent = `⛽ ~${fmtDist(left)} left` + (back != null ? ` · ${truck ? 'truck' : 'start'} ~${fmtDist(back)}` : '');
   el.classList.toggle('low', low);
   if (low) showBanner(`⛽ Fuel: turn back soon. About ${fmtDist(left)} left` + (back != null ? `, ${fmtDist(back)} to get back.` : '.'), true);
   if (low && !S.fuelLow) navigator.vibrate?.([300, 150, 300]);
@@ -1927,7 +1925,7 @@ function renderSos() {
   $('sosMeta').textContent = `Accuracy ±${fmtDist(p.acc)}` + (p.alt != null ? ` · Elevation ${fmtElev(p.alt)}` : '') + ` · Fix ${age}s ago`;
   const truck = getTruck();
   $('sosTruck').textContent = truck
-    ? `Sled: ${fmtDist(haversine([p.lat, p.lon], [truck.lat, truck.lon]))} ${cardinal(bearing([p.lat, p.lon], [truck.lat, truck.lon]))} of you`
+    ? `Truck: ${fmtDist(haversine([p.lat, p.lon], [truck.lat, truck.lon]))} ${cardinal(bearing([p.lat, p.lon], [truck.lat, truck.lon]))} of you`
     : '';
 }
 function openSos() {
@@ -2046,7 +2044,7 @@ async function calibrateButton() {
 
 // ================================================================
 // Backup & restore: one .zip with every map image, map data (pins, rides,
-// calibration), settings, Sled spot, meet-ups and the fuel count.
+// calibration), settings, Truck spot, meet-ups and the fuel count.
 // ================================================================
 const BACKUP_KEY = 'slednav:lastBackup';
 const BACKUP_LOCAL_KEYS = [SETTINGS_KEY, TRUCK_KEY, MEETUP_KEY, FUEL_KEY];
@@ -2085,7 +2083,7 @@ async function backupMenu() {
   const last = +localStorage.getItem(BACKUP_KEY) || 0;
   const r = await dialog({
     title: '💾 Backup',
-    html: `<p>Save all your maps, pins, rides, settings, Sled spot and meet-ups to one file. Restore it on this or another phone.</p>
+    html: `<p>Save all your maps, pins, rides, settings, Truck spot and meet-ups to one file. Restore it on this or another phone.</p>
       <p><small>Last backup: ${last ? new Date(last).toLocaleString() : 'never'}</small></p>`,
     buttons: [{ label: 'Close', value: 'no' }, { label: 'Restore', value: 'load' }, { label: 'Back up now', value: 'save', cls: 'primary' }],
   });
@@ -2128,7 +2126,7 @@ async function backupFlow() {
   // A second tap ("Save") is needed: the share sheet only opens straight from a tap.
   const r = await dialog({
     title: 'Backup ready',
-    html: `<p><b>${b.maps}</b> map${b.maps === 1 ? '' : 's'}, <b>${b.items}</b> pins and rides, plus settings, Sled spot and meet-ups. <b>${mb} MB</b>.</p>
+    html: `<p><b>${b.maps}</b> map${b.maps === 1 ? '' : 's'}, <b>${b.items}</b> pins and rides, plus settings, Truck spot and meet-ups. <b>${mb} MB</b>.</p>
       <p><small>${useShare
         ? 'Tap Save, then choose <b>Save to Files</b> (iCloud Drive keeps it safe if the phone is lost), or AirDrop or email it to yourself.'
         : 'Keep it somewhere off this device, such as iCloud Drive, Google Drive, a computer or email.'}</small></p>`,
@@ -2201,7 +2199,7 @@ async function applyRestore(man, files, replace) {
       if (val(k) != null) localStorage.setItem(k, val(k)); else localStorage.removeItem(k);
     }
   } else {
-    // Merge: keep this phone's settings / Sled spot / fuel; fill them in only if missing. Union the meet-ups.
+    // Merge: keep this phone's settings / Truck spot / fuel; fill them in only if missing. Union the meet-ups.
     for (const k of [SETTINGS_KEY, TRUCK_KEY, FUEL_KEY]) if (localStorage.getItem(k) == null && val(k) != null) localStorage.setItem(k, val(k));
     try {
       const incoming = JSON.parse(val(MEETUP_KEY) || '[]');
@@ -2256,7 +2254,7 @@ function wire() {
     else if (!S.pos) { e.preventDefault(); toast('No GPS fix yet'); }
   };
   $('btnTruck').onclick = truckButton;
-  $('btnTruck').querySelector('span').innerHTML = sledSvg('currentColor', 'var(--bar)');
+  $('btnTruck').querySelector('span').innerHTML = truckSvg('currentColor', 'var(--bar)');
   $('btnMore').onclick = moreMenu;
   $('btnLock').onclick = lockScreen;
   $('navStop').onclick = stopNav;
