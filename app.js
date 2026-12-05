@@ -2310,6 +2310,9 @@ function wire() {
   };
 
   window.addEventListener('resize', () => S.map && resize());
+  // The map area also changes size without the window changing (calibrate split screen, the calibrate
+  // panel growing as points are added, dashboard showing). Re-measure every time, or taps land off target.
+  if ('ResizeObserver' in window) new ResizeObserver(() => { if (S.map) resize(); }).observe(canvas);
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState === 'visible' && S.track && !wakeLock) {
       try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { /* ignore */ }
