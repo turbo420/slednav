@@ -34,7 +34,8 @@ Share → Add to Home Screen.
   setting, Sled spot and meet-up into one `SledNav-backup-YYYY-MM-DD.zip`. On iPhone, Save opens the
   share sheet, so choose **Save to Files** (iCloud Drive) or AirDrop or email it. **Restore** either
   **merges** (adds missing maps and meet-ups and keeps this phone's settings) or **replaces all**. The
-  library shows when you last backed up and highlights it after 14 days.
+  library shows when you last backed up and moves the reminder to the top when maps, pins or rides have changed since,
+  or after 14 days. SledNav also asks the phone to protect its storage from being cleared when space runs low.
 - **SOS screen**: large latitude/longitude, degrees-minutes-seconds and the **USNG/MGRS** grid
   reference that search and rescue uses, plus accuracy, elevation and the direction to your sled spot.
   Buttons: **Call 911**, **Text my location** to your emergency contact (a text can get through on
@@ -42,6 +43,9 @@ Share → Add to Home Screen.
 - **Low battery warning** where the browser reports the battery level. iPhone Safari doesn't.
 
 ## Map features
+
+- **Automatic map switching** (Settings): ride off the edge of one map and SledNav opens the imported map that covers
+  where you are, keeping your ride recording and zoom.
 
 - **Map library**, stored on the device: works completely offline once imported.
 - **GeoPDF** (ISO 32000 `/VP` → `/Measure /GEO`), auto-georeferenced.
@@ -52,7 +56,8 @@ Share → Add to Home Screen.
 - **Calibrate against a real map** for any other PDF or image (More → Calibrate). The screen splits: your
   trail map on top, a real street / topo / satellite map below with place search. Tap a spot on one, then the same
   spot on the other; 3 or more spread-out points line it up. After 3 points, tapping your map jumps the real map to
-  where it thinks that spot is. Needs signal while calibrating (everything stays on the phone, nothing is uploaded);
+  where it thinks that spot is. From 5 points it checks them against each other and highlights one that's off,
+  so you can remove it (✕) and redo it. Needs signal while calibrating (everything stays on the phone, nothing is uploaded);
   with no signal, tap ⌨ Type to enter coordinates instead. Real maps: © OpenStreetMap contributors, OpenTopoMap, Esri.
 - **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**, and **export GPX or KML**.
 
@@ -88,4 +93,4 @@ git add -A; git commit -m "Describe the change"; git push
 ## Planned next
 
 Off-trail warnings against imported trail lines, no-go zones (private land, closed areas, thin
-ice), and automatic switching to the next map when you ride off the edge of one.
+ice), a check-in timer, backtrack, and ride history.

@@ -223,3 +223,10 @@ body.calibrating #dash, body.calibrating .toolbar, body.calibrating #btnLock, bo
 .page-pick img { width: 100%; height: auto; border: 1px solid #0002; background: #fff; }
 .page-pick input { position: absolute; top: .5rem; left: .5rem; width: 24px; height: 24px; margin: 0; }
 .page-pick span { font-size: .85rem; font-weight: 600; }
+
+/* Calibration check */
+.cal-chips { display: flex; gap: .3rem; flex-wrap: wrap; margin-top: .35rem; }
+.cal-chip { min-height: 34px; padding: 0 .6rem; font-size: .8rem; background: #e4e9ef; color: #111; border-radius: 99px; }
+.cal-chip.bad { background: #ffb000; color: #000; font-weight: 700; }
+.cal-warn { color: #b4470c; }
+.cal-pin.bad { background: #ffb000; color: #000; }

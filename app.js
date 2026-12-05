@@ -59,6 +59,7 @@ const settings = {
   fuelRange: 0,                                    // metres on a full tank, 0 = off
   contactName: '', contactPhone: '',
   marker: 'sled',                                  // sled | dot (you-are-here marker)
+  autoSwitch: true,                                // open the next map when you ride off this one
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'),
 };
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -629,6 +630,7 @@ async function handleImport(file) {
       await store.putImage(map.id, r.blob);
       await store.putMap(map);
     }
+    markChanged(); keepStorage();
     const geo = list.filter((r) => r.geoPoints).length;
     toast(list.length > 1
       ? `Imported ${list.length} maps` + (geo === list.length ? ' ✓' : `. Calibrate ${geo ? 'the others' : 'each one'} to use GPS.`)
@@ -729,13 +731,13 @@ async function renderLibrary() {
     card.querySelector('[data-open]').onclick = () => openMap(m);
     card.querySelector('[data-del]').onclick = async () => {
       if (await confirmDlg('Delete map?', `"${m.name}" and its pins and tracks will be removed from this device. This can't be undone.`)) {
-        await store.deleteMap(m.id); renderLibrary();
+        await store.deleteMap(m.id); markChanged(); renderLibrary();
       }
     };
     card.querySelector('[data-rename]').onclick = async () => {
       const r = await dialog({ title: 'Rename map', fields: [{ name: 'name', label: 'Name', value: m.name }],
         buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Save', value: 'ok', cls: 'primary' }] });
-      if (r.button === 'ok' && r.values.name.trim()) { m.name = r.values.name.trim(); await store.putMap(m); renderLibrary(); }
+      if (r.button === 'ok' && r.values.name.trim()) { m.name = r.values.name.trim(); await store.putMap(m); markChanged(); renderLibrary(); }
     };
   });
   renderBackupStatus(maps.length);
@@ -767,11 +769,14 @@ const S = {
 };
 let watchId = null, wakeLock = null;
 
-async function openMap(m) {
+async function openMap(m, { quiet = false } = {}) {
+  // Load the picture first, then swap map, georeference and image together (draw() never sees a mix)
+  const img = await createImageBitmap(await store.getImage(m.id));
+  const oldImg = S.img;
   S.map = m;
   S.geo = buildGeo(m.geoPoints);
-  const blob = await store.getImage(m.id);
-  S.img = await createImageBitmap(blob);
+  S.img = img;
+  if (oldImg && oldImg !== img) oldImg.close?.();
   $('mapTitle').textContent = m.name;
   $('library').classList.remove('active');
   $('viewer').classList.add('active');
@@ -780,7 +785,7 @@ async function openMap(m) {
   fitView();
   startGps();
   updateDash(); updateNav();
-  if (!S.geo) toast('This map has no georeference yet. Tap More → Calibrate.', 4000);
+  if (!S.geo && !quiet) toast('This map has no georeference yet. Tap More → Calibrate.', 4000);
 }
 
 async function closeMap() {
@@ -793,7 +798,9 @@ async function closeMap() {
   $('library').classList.add('active');
   renderLibrary();
 }
-const save = () => S.map && store.putMap(S.map);
+const CHANGED_KEY = 'slednav:changed';
+const markChanged = () => localStorage.setItem(CHANGED_KEY, Date.now());
+const save = () => { if (!S.map) return; markChanged(); return store.putMap(S.map); };
 
 // ---------- view transform ----------
 const dpr = () => window.devicePixelRatio || 1;
@@ -835,7 +842,7 @@ const center = () => { const r = canvas.getBoundingClientRect(); return toImage(
 const COLORS = ['#d9412b', '#2b7de0', '#2f9e44', '#9c36b5', '#e0702b', '#1d1f1c'];
 function draw() {
   requestAnimationFrame(draw);
-  if (!S.map || !S.dirty) return;
+  if (!S.map || !S.img || !S.dirty) return;
   S.dirty = false;
   const k = dpr();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -870,7 +877,7 @@ function draw() {
   if (S.mode === 'calibrate') {
     S.calPoints.forEach((p, i) => {
       const [x, y] = toScreen(p.px, p.py);
-      ctx.strokeStyle = '#d9412b'; ctx.lineWidth = 2;
+      ctx.strokeStyle = i === S.calBad ? '#ffb000' : '#d9412b'; ctx.lineWidth = i === S.calBad ? 4 : 2;
       ctx.beginPath(); ctx.arc(x, y, 10, 0, 7); ctx.moveTo(x - 15, y); ctx.lineTo(x + 15, y); ctx.moveTo(x, y - 15); ctx.lineTo(x, y + 15); ctx.stroke();
       label([x + 12, y - 12], String(i + 1));
     });
@@ -1158,7 +1165,9 @@ function onFix(p) {
 
   // Distance only counts once we've moved further than the GPS noise
   const good = c.accuracy < 50;
-  const moved = good && S.anchor ? haversine(S.anchor, here) : 0;
+  let moved = good && S.anchor ? haversine(S.anchor, here) : 0;
+  // A jump faster than 360 km/h is a GPS glitch, not riding: restart from here without counting it
+  if (moved && prev && moved / Math.max((t - prev.t) / 1000, 0.5) > 100) { S.anchor = null; moved = 0; }
   if (good && (!S.anchor || moved > Math.max(5, c.accuracy / 2))) {
     if (S.anchor) {
       if (c.heading == null || isNaN(c.heading)) S.course = bearing(S.anchor, here);
@@ -1184,6 +1193,7 @@ function onFix(p) {
   if (S.follow && S.geo) centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon));
   S.dirty = true;
   updateDash(); updateNav(); checkFuel();
+  autoSwitchMap();
   if (S.sosOpen) renderSos();
 }
 
@@ -1313,7 +1323,36 @@ function updateMeasure() {
 // ================================================================
 // Manual calibration (for maps without embedded georeference)
 // ================================================================
-function updateCal() {
+// ---- Calibration check: find a control point that doesn't agree with the others ----
+const calResid = (g, p) => { const [x, y] = g.toPx(p.lat, p.lon); return Math.hypot(x - p.px, y - p.py) / g.pxPerMeter(p.lat, p.lon); };
+const rmsOf = (a) => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length);
+function calQuality(g) {
+  const pts = S.calPoints, n = pts.length;
+  S.calBad = -1;
+  let t = '', errs = null;
+  if (g && n === 3) t += '<br>Lined up. Add a <b>4th point</b> so SledNav can check them for mistakes.';
+  if (g && n >= 4) {
+    errs = pts.map((p) => calResid(g, p));            // metres between each point and the fitted map
+    const acc = rmsOf(errs);
+    // With 5+ points: if leaving one out makes the rest agree, that one is the mistake
+    let badBy = 0;
+    if (n >= 5 && acc > 30) {
+      const drop = pts.map((_, i) => {
+        const rest = pts.filter((__, j) => j !== i), gi = buildGeo(rest);
+        return gi ? { i, rms: rmsOf(rest.map((p) => calResid(gi, p))), off: calResid(gi, pts[i]) } : null;
+      }).filter(Boolean).sort((a, b) => a.rms - b.rms);
+      if (drop.length && drop[0].rms < acc * 0.4) { S.calBad = drop[0].i; badBy = drop[0].off; }
+    }
+    if (S.calBad >= 0) t += `<br><b class="cal-warn">⚠ Point ${S.calBad + 1} looks off by about ${fmtDist(badBy)}.</b> Remove it (✕) and tap that spot again.`;
+    else if (acc > 60) t += `<br><b class="cal-warn">⚠ Points don't agree (about ±${fmtDist(acc)}).</b> ` +
+      (n === 4 ? 'Add a 5th point so SledNav can tell which one is off.' : 'Check them against the real map.');
+    else t += `<br>Points agree ✓ Accuracy about <b>±${fmtDist(Math.max(acc, 1))}</b>.`;
+  }
+  if (n) {
+    t += '<div class="cal-chips">' + pts.map((p, i) => `<button type="button" class="cal-chip${i === S.calBad ? ' bad' : ''}" data-rm="${i}" aria-label="Remove point ${i + 1}">${i + 1}${errs ? ` · ${fmtDist(errs[i])}` : ''} ✕</button>`).join('') + '</div>';
+  }
+  return t;
+}function updateCal() {
   const n = S.calPoints.length;
   const g = buildGeo(S.calPoints);
   let t;
@@ -1321,7 +1360,7 @@ function updateCal() {
   else if (S.calPend?.px != null) t = `Now tap the <b>same spot</b> on the real map below.`;
   else if (S.calPend?.lat != null) t = `Now tap the <b>same spot</b> on your trail map above.`;
   else t = `Tap a spot on your trail map, then the same spot on the real map (road crossings, trailheads, bridges). Points: <b>${n}</b> of 3+, spread out.`;
-  if (g) t += `<br>Fit error: <b>${g.rms.toFixed(1)} px</b>${g.rms > 20 ? ' (high, check your points)' : ''}`;
+  t += calQuality(g);
   $('calText').innerHTML = t;
   $('calDone').disabled = !g;
 }
@@ -1421,7 +1460,7 @@ function refMarkers() {
   REF.layer.clearLayers();
   const pin = (ll, text, cls = '') => L.marker(ll, { interactive: false,
     icon: L.divIcon({ className: '', html: `<div class="cal-pin ${cls}">${text}</div>`, iconSize: [0, 0] }) }).addTo(REF.layer);
-  S.calPoints.forEach((p, i) => pin([p.lat, p.lon], i + 1));
+  S.calPoints.forEach((p, i) => pin([p.lat, p.lon], i + 1, i === S.calBad ? 'bad' : ''));
   if (S.calPend?.lat != null) pin([S.calPend.lat, S.calPend.lon], S.calPoints.length + 1, 'pending');
 }
 function calPair() {
@@ -1593,6 +1632,49 @@ function addMeetup(m) {
   const item = { id: uid(), name: m.name, lat: m.lat, lon: m.lon, t: Date.now() };
   setMeetups([item, ...list]);
   return item;
+}
+
+// ---- Automatic map switching: ride off the edge of one map and the next one that covers you opens ----
+let lastSwitchCheck = 0, switching = false;
+function insideFrac(m, g, lat, lon) {
+  // How far inside the map the point is: 0 at an edge, 0.5 at the centre, negative when outside
+  const [x, y] = g.toPx(lat, lon);
+  return Math.min(x / m.width, y / m.height, 1 - x / m.width, 1 - y / m.height);
+}
+async function autoSwitchMap() {
+  if (!settings.autoSwitch || switching || !S.map || !S.geo || !S.pos || S.mode !== 'view') return;
+  if (insideFrac(S.map, S.geo, S.pos.lat, S.pos.lon) >= 0) return;     // still on this map
+  if (Date.now() - lastSwitchCheck < 5000) return;
+  lastSwitchCheck = Date.now();
+  switching = true;
+  try {
+    let best = null, bestF = 0;
+    for (const m of await store.allMaps()) {
+      if (m.id === S.map.id) continue;
+      const g = buildGeo(m.geoPoints);
+      if (!g) continue;
+      const fr = insideFrac(m, g, S.pos.lat, S.pos.lon);
+      if (fr > bestF) { best = m; bestF = fr; }                          // the map you're most inside
+    }
+    if (best) await switchToMap(best);
+  } finally { switching = false; }
+}
+async function switchToMap(m) {
+  const old = S.map, track = S.track, follow = S.follow;
+  // Keep the same zoom in real-world terms
+  const mPerPx = 1 / (S.geo.pxPerMeter(S.pos.lat, S.pos.lon) * S.view.s);
+  if (track) old.features = old.features.filter((f) => f !== track);  // the ride moves with you
+  await store.putMap(old);
+  S.track = null;                                                     // so openMap doesn't touch it
+  await openMap(m, { quiet: true });
+  if (track) { S.track = track; m.features.push(track); await save(); renderFeatures(); }
+  const g = S.geo;
+  // Same real-world zoom, but never smaller than "whole map on screen" (maps can differ a lot in scale)
+  S.view.s = Math.max(1 / (g.pxPerMeter(S.pos.lat, S.pos.lon) * mPerPx), S.view.s);
+  centerOn(...g.toPx(S.pos.lat, S.pos.lon));
+  S.follow = follow; $('btnLocate').classList.toggle('on', !!follow);
+  navigator.vibrate?.([30, 60, 30]);
+  toast(`Switched to ${m.name}`, 3500);
 }
 
 /** Most recent imported map whose area contains the point (the open map wins if it does). */
@@ -1892,6 +1974,7 @@ async function openSettings() {
   const r = await dialog({
     title: 'Settings',
     html: `<label>Display</label>${seg('theme', [['day', '☀︎ Day'], ['sun', '◐ Bright sun'], ['night', '☾ Night']], settings.theme)}
+      <label>Switch maps automatically when you ride off the edge</label>${seg('autoswitch', [['on', 'On'], ['off', 'Off']], settings.autoSwitch ? 'on' : 'off')}
       <label>My location marker</label>${seg('marker', [['sled', 'Snowmobile'], ['dot', 'Blue dot']], settings.marker)}
       <label>Units</label>${seg('units', [['imperial', 'mi · mph · ft'], ['metric', 'km · km/h · m']], settings.units)}`,
     fields: [
@@ -1906,6 +1989,7 @@ async function openSettings() {
   settings.theme = v.theme || settings.theme;
   settings.units = v.units || settings.units;
   settings.marker = v.marker || settings.marker;
+  if (v.autoswitch) settings.autoSwitch = v.autoswitch === 'on';
   const newRange = parseFloat(v.fuel) > 0 ? parseFloat(v.fuel) * (settings.units === 'metric' ? 1000 : 1609.344) : 0;
   if (newRange && !settings.fuelRange) localStorage.setItem(FUEL_KEY, 0); // turning it on = assume a full tank
   settings.fuelRange = newRange;
@@ -1961,14 +2045,30 @@ const BACKUP_KEY = 'slednav:lastBackup';
 const BACKUP_LOCAL_KEYS = [SETTINGS_KEY, TRUCK_KEY, MEETUP_KEY, FUEL_KEY];
 const BACKUP_VERSION = 1;
 
+// Ask the browser not to clear SledNav's maps when space runs low (iPhone, Chrome, Edge). No prompt is shown.
+const STORAGE = { persisted: false };
+async function keepStorage() {
+  try {
+    if (!navigator.storage?.persist) return;
+    STORAGE.persisted = (await navigator.storage.persisted()) || (await navigator.storage.persist());
+  } catch { /* not supported */ }
+}
 function renderBackupStatus(mapCount) {
   const last = +localStorage.getItem(BACKUP_KEY) || 0;
   const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
   const when = last == null || !last ? 'never' : days === 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
-  const stale = mapCount > 0 && (!last || days >= 14);
+  const changed = +localStorage.getItem(CHANGED_KEY) || 0;
+  const unsaved = mapCount > 0 && changed > last;
+  const stale = mapCount > 0 && (!last || days >= 14 || unsaved);
+  const why = !last ? 'Maps, pins and rides live only on this phone until you back them up.'
+    : unsaved ? 'You\'ve added or changed maps, pins or rides since then. Back up so you don\'t lose them.'
+    : 'It\'s been a while. Back up so a lost or reset phone doesn\'t cost you your maps.';
   const row = $('backupRow');
   row.classList.toggle('stale', stale);
-  row.innerHTML = `<span>💾 Last backup: <b>${when}</b>${stale ? '<br><small>Maps, pins and rides live only on this phone until you back them up.</small>' : ''}</span>
+  // When a backup is due, show the reminder above the maps instead of below them
+  $('mapList')[stale ? 'before' : 'after'](row);
+  row.innerHTML = `<span>💾 Last backup: <b>${when}</b>${stale ? `<br><small>${why}</small>` : ''}${
+    STORAGE.persisted ? '<br><small>🔒 Storage protected on this device</small>' : ''}</span>
     <button id="bkSave" class="primary">Back up</button><button id="bkLoad">Restore</button>`;
   $('bkSave').onclick = backupFlow;
   $('bkLoad').onclick = () => $('restoreInput').click();
@@ -2190,6 +2290,12 @@ function wire() {
 
   $('calUndo').onclick = () => { if (S.calPend) S.calPend = null; else S.calPoints.pop(); updateCal(); refMarkers(); S.dirty = true; };
   $('calType').onclick = () => addCalPoint();
+  $('calText').onclick = (e) => {
+    const b = e.target.closest('[data-rm]');
+    if (!b) return;
+    S.calPoints.splice(+b.dataset.rm, 1);
+    updateCal(); refMarkers(); S.dirty = true;
+  };
   $('calCancel').onclick = () => setMode('view');
   $('calDone').onclick = async () => {
     S.map.geoPoints = S.calPoints.map((p) => ({ ...p }));
@@ -2218,5 +2324,5 @@ function wire() {
   requestAnimationFrame(draw);
   checkIncomingLink();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  navigator.storage?.persist?.();
+  keepStorage().then(() => { if (!S.map) renderLibrary(); });
 })();
