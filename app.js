@@ -382,7 +382,10 @@ async function tiffControlPoints(image, W, H, sx, sy) {
   const ties = image.getTiePoints?.() || [];
   const fd = image.fileDirectory;
   let pixToCrs;
-  if (fd.ModelPixelScale || fd.ModelTransformation) {
+  if (fd.ModelTransformation) {
+    const m = fd.ModelTransformation;                 // full affine, rotation and shear included
+    pixToCrs = (px, py) => [m[0] * px + m[1] * py + m[3], m[4] * px + m[5] * py + m[7]];
+  } else if (fd.ModelPixelScale) {
     const o = image.getOrigin(), r = image.getResolution();
     pixToCrs = (px, py) => [o[0] + px * r[0], o[1] + py * r[1]];
   } else if (ties.length < 3) return null;
@@ -1531,14 +1534,15 @@ async function importFeatures(file) {
 async function exportFeatures() {
   const n = S.map.features.length;
   const items = [];
-  if (S.geo) items.push(['map', '🗺', 'Map (KMZ)']);
+  if (S.geo) items.push(['gpdf', '📄', 'GeoPDF'], ['gtif', '🗺', 'GeoTIFF'], ['map', '🌐', 'Map (KMZ)']);
   items.push(['jpg', '🖼', 'Whole map picture (JPG)']);
   if (n) items.push(['gpx', '📍', 'Pins & rides (GPX)'], ['kml', '🌍', 'Pins & rides (KML)']);
   const what = featureSummary(S.map.features);
   const r = await dialog({
     title: 'Export',
     html: `<p><small>${S.geo
-      ? `<b>Map (KMZ)</b> saves the map picture, where it sits on the earth${what ? ` and its ${what}` : ''} in one file. It opens already lined up in SledNav on another phone, Google Earth and most map apps.`
+      ? `<b>GeoPDF</b> and <b>GeoTIFF</b> are the standard GPS-ready map files for Avenza Maps, Gaia, QGIS, ArcGIS and SledNav on another phone.
+        <b>Map (KMZ)</b> also carries your ${what || 'pins and rides'} and opens in Google Earth.`
       : 'This map isn\'t calibrated yet, so it exports as a picture. Calibrate it first to export a map that lines up with GPS.'}
       <br><br><b>Whole map picture</b> saves the full map as one picture to view or print anywhere${S.geo && what ? `, with your ${what} drawn on it` : ''}.${
       n ? '<br><br><b>Pins & rides</b> saves just those: GPX for GPS units, KML for Google Earth.' : ''}</small></p>
@@ -1546,6 +1550,8 @@ async function exportFeatures() {
     buttons: [{ label: 'Cancel', value: 'no' }],
   });
   if (r.button === 'map') exportMapKmz();
+  if (r.button === 'gtif') exportGeoTiff();
+  if (r.button === 'gpdf') exportGeoPdf();
   if (r.button === 'jpg') exportMapPicture();
   if (r.button === 'gpx') exportGpx();
   if (r.button === 'kml') exportKml();
@@ -1604,6 +1610,121 @@ ${kmlPlacemarks()}
     const what = featureSummary(S.map.features);
     await offerFile(new File([zip], `${fileBase()}.kmz`, { type: 'application/vnd.google-earth.kmz' }), 'Map ready',
       `<b>${esc(S.map.name)}</b>${what ? ` with ${what}` : ''}, lined up for GPS.`);
+  } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
+}
+
+// Map picture with a white background (no transparency), full size
+function mapCanvas() {
+  const cv = document.createElement('canvas');
+  cv.width = S.map.width; cv.height = S.map.height;
+  const c = cv.getContext('2d');
+  c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+  c.drawImage(S.img, 0, 0);
+  return cv;
+}
+// Pixel corner (0,0) and how lon/lat change per pixel along x and y (the georeference is affine in lat/lon)
+function mapAffine() {
+  const g = S.geo, W = S.map.width, H = S.map.height;
+  const [lat0, lon0] = g.toLL(0, 0), [latX, lonX] = g.toLL(W, 0), [latY, lonY] = g.toLL(0, H);
+  return { lon0, lat0, A: (lonX - lon0) / W, B: (lonY - lon0) / H, D: (latX - lat0) / W, E: (latY - lat0) / H };
+}
+
+// ---- GeoTIFF (WGS84 lat/lon, Deflate + horizontal predictor, stripped RGB) ----
+async function exportGeoTiff() {
+  toast('Preparing GeoTIFF…', 60000);
+  try {
+    const { zlibSync } = await import(FFLATE_URL);
+    const W = S.map.width, H = S.map.height;
+    const px = mapCanvas().getContext('2d').getImageData(0, 0, W, H).data;
+    const rowsPerStrip = Math.max(1, Math.min(H, Math.floor(262144 / (W * 3))));
+    const strips = [];
+    for (let y0 = 0; y0 < H; y0 += rowsPerStrip) {
+      const rows = Math.min(rowsPerStrip, H - y0), raw = new Uint8Array(rows * W * 3);
+      for (let r = 0; r < rows; r++) {
+        const src = (y0 + r) * W * 4, dst = r * W * 3;
+        for (let x = 0; x < W; x++) { raw[dst + x * 3] = px[src + x * 4]; raw[dst + x * 3 + 1] = px[src + x * 4 + 1]; raw[dst + x * 3 + 2] = px[src + x * 4 + 2]; }
+        for (let x = W - 1; x > 0; x--) for (let k = 0; k < 3; k++) raw[dst + x * 3 + k] -= raw[dst + (x - 1) * 3 + k]; // predictor 2
+      }
+      strips.push(zlibSync(raw, { level: 6 }));
+      if (strips.length % 40 === 0) await new Promise((r) => setTimeout(r));  // keep the screen responsive
+    }
+    const { lon0, lat0, A, B, D, E } = mapAffine();
+    const rotated = Math.abs(B) > Math.abs(A) * 1e-6 || Math.abs(D) > Math.abs(E) * 1e-6;
+    const tags = [
+      [256, 4, W], [257, 4, H], [258, 3, [8, 8, 8]], [259, 3, 8], [262, 3, 2], [273, 4, strips.map(() => 0)],
+      [277, 3, 3], [278, 4, rowsPerStrip], [279, 4, strips.map((s) => s.length)], [284, 3, 1], [317, 3, 2],
+      ...(rotated
+        ? [[34264, 12, [A, B, 0, lon0, D, E, 0, lat0, 0, 0, 0, 0, 0, 0, 0, 1]]]
+        : [[33550, 12, [A, -E, 0]], [33922, 12, [0, 0, 0, lon0, lat0, 0]]]),
+      // GeoKeys: geographic model, pixel-is-area, EPSG:4326 WGS 84, degrees
+      [34735, 3, [1, 1, 0, 5, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326, 2049, 34737, 7, 0, 2054, 0, 1, 9102]],
+      [34737, 2, [...'WGS 84|'].map((ch) => ch.charCodeAt(0)).concat(0)],
+    ].map(([tag, type, v]) => ({ tag, type, vals: Array.isArray(v) ? v : [v] })).sort((a, b) => a.tag - b.tag);
+    const size = { 2: 1, 3: 2, 4: 4, 12: 8 };
+    let off = 8;
+    const stripOff = strips.map((s) => { const o = off; off += s.length + (s.length & 1); return o; });
+    tags.find((t) => t.tag === 273).vals = stripOff;
+    for (const t of tags) { const n = t.vals.length * size[t.type]; if (n > 4) { t.off = off; off += n + (n & 1); } }
+    const ifd = off; off += 2 + tags.length * 12 + 4;
+    const buf = new ArrayBuffer(off), dv = new DataView(buf), u8 = new Uint8Array(buf);
+    u8[0] = u8[1] = 0x49; dv.setUint16(2, 42, true); dv.setUint32(4, ifd, true);
+    strips.forEach((s, i) => u8.set(s, stripOff[i]));
+    const put = (p, type, v) => type === 3 ? dv.setUint16(p, v, true) : type === 4 ? dv.setUint32(p, v, true) : type === 12 ? dv.setFloat64(p, v, true) : dv.setUint8(p, v);
+    dv.setUint16(ifd, tags.length, true);
+    tags.forEach((t, i) => {
+      const p = ifd + 2 + i * 12;
+      dv.setUint16(p, t.tag, true); dv.setUint16(p + 2, t.type, true); dv.setUint32(p + 4, t.vals.length, true);
+      const base = t.off ?? p + 8;
+      t.vals.forEach((v, j) => put(base + j * size[t.type], t.type, v));
+      if (t.off != null) dv.setUint32(p + 8, t.off, true);
+    });
+    dv.setUint32(ifd + 2 + tags.length * 12, 0, true);
+    toast('GeoTIFF ready', 800);
+    await offerFile(new File([buf], `${fileBase()}.tif`, { type: 'image/tiff' }), 'GeoTIFF ready',
+      `<b>${esc(S.map.name)}</b> as a GeoTIFF (WGS 84), ${W} × ${H} px.`);
+  } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
+}
+
+// ---- GeoPDF (ISO 32000 geospatial: /VP viewport with a /Measure /GEO dictionary) ----
+async function exportGeoPdf() {
+  toast('Preparing GeoPDF…', 60000);
+  try {
+    const W = S.map.width, H = S.map.height, g = S.geo;
+    const jpg = new Uint8Array(await (await canvasBlob(mapCanvas(), 'image/jpeg', 0.92)).arrayBuffer());
+    const k = Math.min(1, 14400 / Math.max(W, H));          // PDF pages max out at 200 inches
+    const Pw = +(W * k).toFixed(2), Ph = +(H * k).toFixed(2);
+    // LPTS (unit square of the viewport, y up) and the matching lat/lon (GPTS, lat lon order)
+    const corners = [[0, 0, 0, H], [0, 1, 0, 0], [1, 1, W, 0], [1, 0, W, H]];
+    const gpts = corners.map(([, , x, y]) => g.toLL(x, y).map((v) => v.toFixed(8)).join(' ')).join(' ');
+    const lpts = corners.map(([u, v]) => `${u} ${v}`).join(' ');
+    const wkt = 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
+    const content = `q ${Pw} 0 0 ${Ph} 0 0 cm /Im0 Do Q`;
+    const pdfStr = (t) => '(' + t.replace(/[\\()]/g, '\\$&').replace(/[^\x20-\x7e]/g, '') + ')';
+    const enc = (t) => new TextEncoder().encode(t);
+    const objs = [
+      `<< /Type /Catalog /Pages 2 0 R >>`,
+      `<< /Type /Pages /Kids [3 0 R] /Count 1 >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${Pw} ${Ph}] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> ` +
+        `/VP [<< /Type /Viewport /BBox [0 0 ${Pw} ${Ph}] /Name ${pdfStr(S.map.name)} /Measure 6 0 R >>] >>`,
+      [enc(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)],
+      [enc(`<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`), jpg, enc('\nendstream')],
+      `<< /Type /Measure /Subtype /GEO /Bounds [0 0 0 1 1 1 1 0] /GPTS [${gpts}] /LPTS [${lpts}] /GCS 7 0 R /PDU [/MI /SQMI /DEG] >>`,
+      `<< /Type /GEOGCS /EPSG 4326 /WKT ${pdfStr(wkt)} >>`,
+      `<< /Title ${pdfStr(S.map.name)} /Producer (SledNav) >>`,
+    ];
+    const parts = [enc('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n')];
+    let len = parts[0].length;
+    const offs = [];
+    objs.forEach((o, i) => {
+      offs.push(len);
+      for (const p of [enc(`${i + 1} 0 obj\n`), ...(Array.isArray(o) ? o : [enc(o)]), enc('\nendobj\n')]) { parts.push(p); len += p.length; }
+    });
+    const xref = `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('') +
+      `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info ${objs.length} 0 R >>\nstartxref\n${len}\n%%EOF\n`;
+    parts.push(enc(xref));
+    toast('GeoPDF ready', 800);
+    await offerFile(new File(parts, `${fileBase()}.pdf`, { type: 'application/pdf' }), 'GeoPDF ready',
+      `<b>${esc(S.map.name)}</b> as a GeoPDF (WGS 84).`);
   } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
 }
 
