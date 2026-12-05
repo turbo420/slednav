@@ -60,8 +60,10 @@ button.sos { background: var(--danger); color: #fff; font-weight: 800; letter-sp
 .map-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .8rem; margin-top: 1rem; }
 .map-card { background: var(--card); border-radius: var(--radius); overflow: hidden; box-shadow: 0 1px 3px #0003; display: flex; flex-direction: column; }
 .map-card img { width: 100%; height: 150px; object-fit: cover; background: #ccd; cursor: pointer; filter: var(--map-filter); }
-.map-card .meta { padding: .6rem .7rem; display: flex; align-items: flex-start; gap: .3rem; }
-.map-card .meta div { flex: 1; min-width: 0; }
+.map-card .meta { padding: .6rem .7rem .3rem; display: flex; flex-direction: column; gap: .3rem; }
+.map-card .meta-row { display: flex; align-items: center; gap: .4rem; }
+.map-card .meta-row small { flex: 1; color: var(--muted); }
+.map-card .meta-row button { min-width: 44px; min-height: 44px; font-size: 1.15rem; }
 .map-card .name { font-weight: 700; overflow-wrap: anywhere; line-height: 1.25; }
 .badge { font-size: .72rem; padding: .1em .5em; border-radius: 99px; background: #dcebf8; color: #1d5f91; }
 .badge.warn { background: #ffe6d6; color: #b4470c; }

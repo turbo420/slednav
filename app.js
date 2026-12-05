@@ -669,13 +669,13 @@ async function renderLibrary() {
     <div class="map-card" data-id="${m.id}">
       <img src="${m.thumb}" alt="" data-open>
       <div class="meta">
-        <div>
-          <div class="name">${esc(m.name)}</div>
+        <div class="name">${esc(m.name)}</div>
+        <div class="meta-row">
           ${m.geoPoints ? `<span class="badge">Georeferenced</span>` : `<span class="badge warn">Needs calibration</span>`}
-          <small style="color:var(--muted)"> ${m.features.length} item${m.features.length === 1 ? '' : 's'}</small>
+          <small>${m.features.length} item${m.features.length === 1 ? '' : 's'}</small>
+          <button class="ghost" data-rename title="Rename" aria-label="Rename">✎</button>
+          <button class="ghost" data-del title="Delete" aria-label="Delete">🗑</button>
         </div>
-        <button class="ghost" data-rename title="Rename">✎</button>
-        <button class="ghost" data-del title="Delete">🗑</button>
       </div>
     </div>`).join('');
   $('mapList').querySelectorAll('.map-card').forEach((card) => {
