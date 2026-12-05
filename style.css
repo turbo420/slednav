@@ -216,3 +216,10 @@ body.calibrating #dash, body.calibrating .toolbar, body.calibrating #btnLock, bo
 .cal-pin { width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; background: #d9412b; color: #fff; border: 3px solid #fff;
   box-shadow: 0 1px 4px #0007; font: 700 13px/22px system-ui, sans-serif; text-align: center; }
 .cal-pin.pending { background: #ff6b1a; }
+/* PDF page picker */
+.page-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: .5rem; max-height: 55vh; overflow-y: auto; margin: .5rem 0; }
+.page-pick { display: flex; flex-direction: column; align-items: center; gap: .3rem; padding: .4rem; border: 2px solid #0002; border-radius: 10px; cursor: pointer; position: relative; }
+.page-pick:has(input:checked) { border-color: var(--ice); background: #2b7de014; }
+.page-pick img { width: 100%; height: auto; border: 1px solid #0002; background: #fff; }
+.page-pick input { position: absolute; top: .5rem; left: .5rem; width: 24px; height: 24px; margin: 0; }
+.page-pick span { font-size: .85rem; font-weight: 600; }

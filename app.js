@@ -259,12 +259,51 @@ function thumbnail(source, w, h) {
   return c.toDataURL('image/jpeg', 0.7);
 }
 
+// Returns one result per page the user picks (a single-page PDF skips the question).
 async function importPdf(file) {
   const buf = await file.arrayBuffer();
   const { results, vpBoxes } = await findGeoMeasures(buf.slice(0));
   const lib = await loadPdfJs();
   const pdf = await lib.getDocument({ data: new Uint8Array(buf) }).promise;
-  const page = await pdf.getPage(1);
+  let pages = [1];
+  if (pdf.numPages > 1) {
+    toast('Reading pages…', 60000);
+    pages = await choosePdfPages(pdf, file.name);
+    if (!pages.length) return [];
+    toast('Importing…', 60000);
+  }
+  const out = [];
+  // Embedded GeoPDF measures can't be tied to a page here, so (as before) they apply to page 1 only
+  for (const n of pages) out.push({ ...(await renderPdfPage(pdf, n, n === 1 ? results : [], vpBoxes)), page: n, pages: pdf.numPages });
+  return out;
+}
+async function choosePdfPages(pdf, name) {
+  const n = pdf.numPages, items = [];
+  for (let i = 1; i <= n; i++) {
+    let img = '';
+    if (i <= 30) {
+      const p = await pdf.getPage(i);
+      const v = p.getViewport({ scale: 1 });
+      const vp = p.getViewport({ scale: 220 / Math.max(v.width, v.height) });
+      const c = document.createElement('canvas');
+      c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+      const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+      await p.render({ canvasContext: cx, viewport: vp }).promise;
+      img = `<img src="${c.toDataURL('image/jpeg', 0.75)}" alt="">`;
+    }
+    items.push(`<label class="page-pick"><input type="checkbox" name="p${i}" checked>${img}<span>Page ${i}</span></label>`);
+  }
+  toast('', 1);
+  const r = await dialog({
+    title: `Import which pages?`,
+    html: `<p><small>${esc(name)} has ${n} pages. Each page you tick becomes its own map. Untick pages that aren't maps (ads, legends).</small></p><div class="page-grid">${items.join('')}</div>`,
+    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Import', value: 'ok', cls: 'primary' }],
+  });
+  if (r.button !== 'ok') return [];
+  return Array.from({ length: n }, (_, i) => i + 1).filter((i) => r.values['p' + i]);
+}
+async function renderPdfPage(pdf, pageNo, results, vpBoxes) {
+  const page = await pdf.getPage(pageNo);
   const base = page.getViewport({ scale: 1 });
   const viewport = page.getViewport({ scale: fitScale(base.width, base.height) });
   const cv = document.createElement('canvas');
@@ -293,7 +332,7 @@ async function importPdf(file) {
     if (!buildGeo(geoPoints)) geoPoints = null;
   }
   const blob = await canvasBlob(cv);
-  return { blob, width: cv.width, height: cv.height, thumb: thumbnail(cv, cv.width, cv.height), geoPoints, pages: pdf.numPages };
+  return { blob, width: cv.width, height: cv.height, thumb: thumbnail(cv, cv.width, cv.height), geoPoints };
 }
 
 async function importImage(file) {
@@ -574,21 +613,28 @@ async function handleImport(file) {
   try {
     const n = file.name.toLowerCase();
     if (/\.(kml|gpx)$/.test(n)) throw new Error('KML/GPX files hold pins and lines, not a map image. Open a map, then use Pins & tracks → Import.');
-    const r = /\.pdf$/.test(n) || file.type === 'application/pdf' ? await importPdf(file)
-      : /\.tiff?$/.test(n) || file.type === 'image/tiff' ? await importGeoTiff(file)
-      : /\.kmz$/.test(n) ? await importKmz(file)
-      : await importImage(file);
-    const map = {
-      id: uid(), name: file.name.replace(/\.[^.]+$/, ''), created: Date.now(),
-      width: r.width, height: r.height, thumb: r.thumb,
-      geoPoints: r.geoPoints, geoSource: r.geoPoints ? (r.geoSource || 'pdf') : null, features: r.features || [],
-    };
-    await store.putImage(map.id, r.blob);
-    await store.putMap(map);
-    toast(r.geoPoints ? 'Georeferenced map imported ✓'
+    const list = /\.pdf$/.test(n) || file.type === 'application/pdf' ? await importPdf(file)
+      : [/\.tiff?$/.test(n) || file.type === 'image/tiff' ? await importGeoTiff(file)
+        : /\.kmz$/.test(n) ? await importKmz(file)
+        : await importImage(file)];
+    if (!list.length) { toast('Import cancelled'); return; }
+    const base = file.name.replace(/\.[^.]+$/, '');
+    const t0 = Date.now();
+    for (const [i, r] of list.entries()) {
+      const map = {
+        id: uid(), name: r.pages > 1 ? `${base} – page ${r.page}` : base, created: t0 - i, // library is newest-first, so page 1 lists first
+        width: r.width, height: r.height, thumb: r.thumb,
+        geoPoints: r.geoPoints, geoSource: r.geoPoints ? (r.geoSource || 'pdf') : null, features: r.features || [],
+      };
+      await store.putImage(map.id, r.blob);
+      await store.putMap(map);
+    }
+    const geo = list.filter((r) => r.geoPoints).length;
+    toast(list.length > 1
+      ? `Imported ${list.length} maps` + (geo === list.length ? ' ✓' : `. Calibrate ${geo ? 'the others' : 'each one'} to use GPS.`)
+      : list[0].geoPoints ? 'Georeferenced map imported ✓'
       : /\.tiff?$/.test(n) ? 'Imported, but its projection wasn\'t recognized. Calibrate it to use GPS.'
       : 'Imported. Calibrate it to use GPS.', 4000);
-    if (r.pages > 1) setTimeout(() => toast(`Only page 1 of ${r.pages} was imported`), 2500);
     renderLibrary();
   } catch (e) {
     console.error(e);

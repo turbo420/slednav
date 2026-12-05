@@ -82,7 +82,7 @@ git add -A; git commit -m "Describe the change"; git push
 - Rides only record while SledNav is open on screen. iOS pauses web apps when the phone locks.
   Use the touch lock instead of the power button. A native app wrapper would lift this limit.
 - Compass navigation asks for motion permission the first time you tap Navigate.
-- Only page 1 of a multi-page PDF is imported. Large maps are reduced to 4096 px.
+- A multi-page PDF asks which pages to import; each page becomes its own map. Large maps are reduced to 4096 px.
 - The map transform is a best-fit affine, which is accurate for trail-system-sized maps.
 
 ## Planned next
