@@ -73,9 +73,9 @@ const fmtDuration = (sec) => {
   return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(Math.floor(sec % 60)).padStart(2, '0')}s`;
 };
 function fmtDist(m) {
-  if (isMetric()) return m < 1000 ? `${m.toFixed(0)} m` : `${(m / 1000).toFixed(2)} km`;
+  if (isMetric()) return m < 1000 ? `${m.toFixed(0)} m` : `${(m / 1000).toFixed(m < 1e5 ? 2 : 0)} km`;
   const ft = m * 3.28084;
-  return ft < 1000 ? `${ft.toFixed(0)} ft` : `${(m / 1609.344).toFixed(2)} mi`;
+  return ft < 1000 ? `${ft.toFixed(0)} ft` : `${(m / 1609.344).toFixed(m < 1.6e5 ? 2 : 0)} mi`;
 }
 function fmtArea(m2) {
   if (isMetric()) return m2 < 1e5 ? `${m2.toFixed(0)} m²` : `${(m2 / 1e4).toFixed(2)} ha`;
@@ -898,6 +898,10 @@ function draw() {
     if (settings.marker === 'dot') drawDot(x, y, myHeading()); else drawMe(x, y, myHeading());
     const off = px < 0 || py < 0 || px > S.map.width || py > S.map.height;
     $('offMap').classList.toggle('hidden', !off);
+    if (off) {
+      const far = fmtDist(haversine([S.pos.lat, S.pos.lon], g.toLL(S.map.width / 2, S.map.height / 2)));
+      if ($('offMap').dataset.far !== far) { $('offMap').dataset.far = far; $('offMap').textContent = `You are off this map: ${far} from its center`; }
+    }
   } else $('offMap').classList.add('hidden');
   updateReadout();
 }
@@ -1108,8 +1112,33 @@ function onTap(sx, sy) {
 function startGps() {
   if (watchId != null) return;
   if (!('geolocation' in navigator)) { toast('GPS not available on this device'); return; }
-  watchId = navigator.geolocation.watchPosition(onFix,
-    (err) => toast('GPS: ' + err.message), { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+  S.gpsErr = null;
+  watchId = navigator.geolocation.watchPosition((p) => { S.gpsErr = null; S.gpsRetry = false; onFix(p); }, gpsError,
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+}
+// Explain location problems in plain words (computers have no GPS chip: they use Wi-Fi/network location)
+const GPS_HELP = {
+  1: ['Location is blocked',
+    'This browser isn\'t allowed to share your location with SledNav. Click the icon at the left of the address bar ' +
+    '(a lock or "site settings"), set <b>Location</b> to <b>Allow</b>, then reload the page.<br><br>' +
+    'On an iPhone: Settings → Privacy &amp; Security → Location Services → Safari Websites → While Using the App.'],
+  2: ['Location not available',
+    'Your device couldn\'t work out where it is. On a Windows computer: Start → Settings → Privacy &amp; security → ' +
+    '<b>Location</b>, turn on <b>Location services</b> and <b>Let desktop apps access your location</b>, then reload. ' +
+    'Computers estimate location from Wi-Fi, so it can be off by a few hundred feet or more. A phone outdoors uses real GPS.'],
+};
+function gpsError(err) {
+  S.gpsErr = err.code;
+  if (err.code === 3) { toast('Still looking for your location…'); return; } // timeout: the watch keeps trying
+  // Denied / unavailable: stop, so tapping ◎ can try again after the user fixes the setting
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  if (S.gpsRetry) { S.gpsRetry = false; gpsHelp(); }
+  else toast(GPS_HELP[err.code]?.[0] + ': tap ◎ for help', 5000);
+}
+function gpsHelp() {
+  const [title, text] = GPS_HELP[S.gpsErr] || ['Location', 'Waiting for a location fix…'];
+  return dialog({ title, html: `<p>${text}</p>`, buttons: [{ label: 'OK', value: 'ok', cls: 'primary' }] });
 }
 function stopGps() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
@@ -2133,8 +2162,12 @@ function wire() {
   $('drawerClose').onclick = () => $('drawer').classList.remove('open');
   $('btnLocate').onclick = () => {
     enableCompass(); // from a tap, so iPhone can ask; lets the sled point the way you face when stopped
-    if (!S.geo) return toast('Calibrate this map first');
-    if (!S.pos) return toast('Waiting for GPS fix…');
+    if (!S.pos) {
+      S.gpsRetry = S.gpsErr === 1 || S.gpsErr === 2; // if it fails again, explain how to fix it
+      startGps();
+      return toast('Waiting for your location…');
+    }
+    if (!S.geo) return toast('This map isn\'t calibrated yet, so it can\'t show your location. Tap More → Calibrate.', 5000);
     S.follow = true; $('btnLocate').classList.add('on');
     centerOn(...S.geo.toPx(S.pos.lat, S.pos.lon));
   };
