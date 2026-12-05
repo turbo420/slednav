@@ -710,6 +710,12 @@ function download(name, text, type) {
 // ================================================================
 // Library screen
 // ================================================================
+// "2 pins · 1 ride" (nothing when the map has none)
+function featureSummary(features) {
+  const n = (type) => features.filter((f) => f.type === type).length;
+  return [[n('pin'), 'pin'], [n('track'), 'ride'], [n('line'), 'line']]
+    .filter(([c]) => c).map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`).join(' · ');
+}
 async function renderLibrary() {
   const maps = (await store.allMaps()).sort((a, b) => b.created - a.created);
   $('emptyHint').classList.toggle('hidden', maps.length > 0);
@@ -720,7 +726,7 @@ async function renderLibrary() {
         <div class="name">${esc(m.name)}</div>
         <div class="meta-row">
           ${m.geoPoints ? `<span class="badge">Georeferenced</span>` : `<span class="badge warn">Needs calibration</span>`}
-          <small>${m.features.length} item${m.features.length === 1 ? '' : 's'}</small>
+          <small>${featureSummary(m.features)}</small>
           <button class="ghost" data-rename title="Rename" aria-label="Rename">✎</button>
           <button class="ghost" data-del title="Delete" aria-label="Delete">🗑</button>
         </div>
