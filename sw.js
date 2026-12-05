@@ -1,5 +1,5 @@
-﻿// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
-const VERSION = 'slednav-v5';
+// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
+const VERSION = 'slednav-v6';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'geo-utils.js', 'manifest.webmanifest', 'icon.svg'];
 const CDN = [
   'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs',
@@ -41,7 +41,9 @@ self.addEventListener('fetch', (e) => {
       return res;
     }
     try {
-      const res = await fetch(req);
+      // no-cache: revalidate with the server so updates aren't held back by the browser's HTTP cache
+      const same = new URL(req.url).origin === location.origin;
+      const res = await fetch(req, same ? { cache: 'no-cache' } : undefined);
       if (res.ok && new URL(req.url).origin === location.origin) c.put(req, res.clone());
       return res;
     } catch {
