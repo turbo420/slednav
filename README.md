@@ -61,8 +61,9 @@ Share → Add to Home Screen.
   with no signal, tap ⌨ Type to enter coordinates instead. Real maps: © OpenStreetMap contributors, OpenTopoMap, Esri.
 - **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**.
 - **Export** (More → Export): a calibrated map exports as one **KMZ** (map picture, its position and its pins and
-  rides) that opens already lined up in SledNav on another phone, Google Earth and most map apps. Uncalibrated maps
-  export as a picture. Pins and rides on their own export as **GPX** or **KML**.
+  rides) that opens already lined up in SledNav on another phone, Google Earth and most map apps. Any map also exports
+  as a **whole map picture** (full-size JPG, with your pins, rides and truck spot drawn on it) to view or print.
+  Pins and rides on their own export as **GPX** or **KML**.
 
 ## Run locally
 

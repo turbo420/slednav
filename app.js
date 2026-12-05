@@ -1531,14 +1531,16 @@ async function importFeatures(file) {
 async function exportFeatures() {
   const n = S.map.features.length;
   const items = [];
-  items.push(S.geo ? ['map', '🗺', 'Map (KMZ)'] : ['jpg', '🖼', 'Map picture (JPG)']);
+  if (S.geo) items.push(['map', '🗺', 'Map (KMZ)']);
+  items.push(['jpg', '🖼', 'Whole map picture (JPG)']);
   if (n) items.push(['gpx', '📍', 'Pins & rides (GPX)'], ['kml', '🌍', 'Pins & rides (KML)']);
   const what = featureSummary(S.map.features);
   const r = await dialog({
     title: 'Export',
     html: `<p><small>${S.geo
       ? `<b>Map (KMZ)</b> saves the map picture, where it sits on the earth${what ? ` and its ${what}` : ''} in one file. It opens already lined up in SledNav on another phone, Google Earth and most map apps.`
-      : 'This map isn\'t calibrated yet, so it exports as a plain picture. Calibrate it first to export a map that lines up with GPS.'}${
+      : 'This map isn\'t calibrated yet, so it exports as a picture. Calibrate it first to export a map that lines up with GPS.'}
+      <br><br><b>Whole map picture</b> saves the full map as one picture to view or print anywhere${S.geo && what ? `, with your ${what} drawn on it` : ''}.${
       n ? '<br><br><b>Pins & rides</b> saves just those: GPX for GPS units, KML for Google Earth.' : ''}</small></p>
       <div class="menu">${items.map(([v, i, l]) => `<button value="${v}"><span>${i}</span>${l}</button>`).join('')}</div>`,
     buttons: [{ label: 'Cancel', value: 'no' }],
@@ -1605,10 +1607,54 @@ ${kmlPlacemarks()}
   } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
 }
 
+// The whole map as one full-size picture, with pins, rides, lines and the truck spot drawn on it
 async function exportMapPicture() {
-  const img = await store.getImage(S.map.id);
-  const ext = img.type === 'image/png' ? 'png' : 'jpg';
-  await offerFile(new File([img], `${fileBase()}.${ext}`, { type: img.type || 'image/jpeg' }), 'Map picture', `<b>${esc(S.map.name)}</b> as a picture.`);
+  toast('Preparing picture…', 60000);
+  try {
+    const W = S.map.width, H = S.map.height, g = S.geo;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const c = cv.getContext('2d');
+    c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
+    c.drawImage(S.img, 0, 0);
+    if (g) {
+      const k = Math.max(W, H) / 1000;                 // mark size in proportion to the picture
+      const P = ([lat, lon]) => g.toPx(lat, lon);
+      c.lineJoin = c.lineCap = 'round';
+      for (const f of S.map.features.filter((f) => f.type !== 'pin' && f.coords.length > 1)) {
+        const pts = f.coords.map(P);
+        for (const [w, col] of [[5 * k, '#ffffffcc'], [3 * k, f.color]]) {
+          c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+          c.lineWidth = w; c.strokeStyle = col; c.stroke();
+        }
+      }
+      const tag = (x, y, text) => {
+        c.font = `600 ${Math.round(12 * k)}px system-ui, sans-serif`; c.textBaseline = 'middle';
+        c.lineWidth = 3 * k; c.strokeStyle = '#fff'; c.strokeText(text, x, y);
+        c.fillStyle = '#1d1f1c'; c.fillText(text, x, y);
+      };
+      for (const f of S.map.features.filter((f) => f.type === 'pin')) {
+        const [x, y] = P(f.coords[0]);
+        c.beginPath(); c.arc(x, y, 7 * k, 0, 7); c.fillStyle = f.color; c.fill();
+        c.lineWidth = 2.5 * k; c.strokeStyle = '#fff'; c.stroke();
+        tag(x + 10 * k, y, f.name);
+      }
+      const truck = getTruck();
+      if (truck && truckImg.complete) {
+        const [x, y] = P([truck.lat, truck.lon]);
+        if (x >= 0 && y >= 0 && x <= W && y <= H) {
+          c.beginPath(); c.arc(x, y, 16 * k, 0, 7); c.fillStyle = '#fff'; c.fill();
+          c.drawImage(truckImg, x - 14 * k, y - 14 * k, 28 * k, 28 * k);
+          tag(x + 19 * k, y, 'Truck');
+        }
+      }
+    }
+    const blob = await canvasBlob(cv, 'image/jpeg', 0.92);
+    toast('Picture ready', 800);
+    const what = g ? featureSummary(S.map.features) : '';
+    await offerFile(new File([blob], `${fileBase()}.jpg`, { type: 'image/jpeg' }), 'Map picture',
+      `<b>${esc(S.map.name)}</b>, ${W} × ${H} px${what ? `, with your ${what}` : ''}.`);
+  } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
 }
 const fileBase = () => S.map.name.replace(/[^\w-]+/g, '_');
 
