@@ -905,12 +905,9 @@ function draw() {
     ctx.fillStyle = '#2b7de022'; ctx.strokeStyle = '#2b7de066'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(x, y, Math.max(accR, 0), 0, 7); ctx.fill(); ctx.stroke();
     if (settings.marker === 'dot') drawDot(x, y, myHeading()); else drawMe(x, y, myHeading());
+    // Only mention it if you were on this map and rode off it (not when you open a map just to look)
     const off = px < 0 || py < 0 || px > S.map.width || py > S.map.height;
-    $('offMap').classList.toggle('hidden', !off);
-    if (off) {
-      const far = fmtDist(haversine([S.pos.lat, S.pos.lon], g.toLL(S.map.width / 2, S.map.height / 2)));
-      if ($('offMap').dataset.far !== far) { $('offMap').dataset.far = far; $('offMap').textContent = `You are off this map: ${far} from its center`; }
-    }
+    $('offMap').classList.toggle('hidden', !(off && S.wasOnMap));
   } else $('offMap').classList.add('hidden');
   updateReadout();
 }
@@ -1644,8 +1641,9 @@ function insideFrac(m, g, lat, lon) {
   return Math.min(x / m.width, y / m.height, 1 - x / m.width, 1 - y / m.height);
 }
 async function autoSwitchMap() {
-  if (!settings.autoSwitch || switching || !S.map || !S.geo || !S.pos || S.mode !== 'view') return;
+  if (!S.map || !S.geo || !S.pos) return;
   if (insideFrac(S.map, S.geo, S.pos.lat, S.pos.lon) >= 0) { S.wasOnMap = true; return; } // still on this map
+  if (!settings.autoSwitch || switching || S.mode !== 'view') return;
   if (!S.wasOnMap) return;   // you opened a map you're not on (just looking): leave it alone
   if (Date.now() - lastSwitchCheck < 5000) return;
   lastSwitchCheck = Date.now();
