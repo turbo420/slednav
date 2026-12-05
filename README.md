@@ -59,7 +59,10 @@ Share → Add to Home Screen.
   where it thinks that spot is. From 5 points it checks them against each other and highlights one that's off,
   so you can remove it (✕) and redo it. Needs signal while calibrating (everything stays on the phone, nothing is uploaded);
   with no signal, tap ⌨ Type to enter coordinates instead. Real maps: © OpenStreetMap contributors, OpenTopoMap, Esri.
-- **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**, and **export GPX or KML**.
+- **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**.
+- **Export** (More → Export): a calibrated map exports as one **KMZ** (map picture, its position and its pins and
+  rides) that opens already lined up in SledNav on another phone, Google Earth and most map apps. Uncalibrated maps
+  export as a picture. Pins and rides on their own export as **GPX** or **KML**.
 
 ## Run locally
 

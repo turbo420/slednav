@@ -1529,27 +1529,105 @@ async function importFeatures(file) {
 // Export (GPX / KML)
 // ================================================================
 async function exportFeatures() {
-  if (!S.map.features.length) return toast('Nothing to export yet');
+  const n = S.map.features.length;
+  const items = [];
+  items.push(S.geo ? ['map', '🗺', 'Map (KMZ)'] : ['jpg', '🖼', 'Map picture (JPG)']);
+  if (n) items.push(['gpx', '📍', 'Pins & rides (GPX)'], ['kml', '🌍', 'Pins & rides (KML)']);
+  const what = featureSummary(S.map.features);
   const r = await dialog({
-    title: 'Export pins & tracks',
-    html: `<p><small>${S.map.features.length} items from "${esc(S.map.name)}"</small></p>`,
-    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'KML', value: 'kml' }, { label: 'GPX', value: 'gpx', cls: 'primary' }],
+    title: 'Export',
+    html: `<p><small>${S.geo
+      ? `<b>Map (KMZ)</b> saves the map picture, where it sits on the earth${what ? ` and its ${what}` : ''} in one file. It opens already lined up in SledNav on another phone, Google Earth and most map apps.`
+      : 'This map isn\'t calibrated yet, so it exports as a plain picture. Calibrate it first to export a map that lines up with GPS.'}${
+      n ? '<br><br><b>Pins & rides</b> saves just those: GPX for GPS units, KML for Google Earth.' : ''}</small></p>
+      <div class="menu">${items.map(([v, i, l]) => `<button value="${v}"><span>${i}</span>${l}</button>`).join('')}</div>`,
+    buttons: [{ label: 'Cancel', value: 'no' }],
   });
+  if (r.button === 'map') exportMapKmz();
+  if (r.button === 'jpg') exportMapPicture();
   if (r.button === 'gpx') exportGpx();
   if (r.button === 'kml') exportKml();
 }
+
+// Offer a finished file: iPhone share sheet (Save to Files, AirDrop, Messages…) or a normal download.
+// The share sheet only opens straight from a tap, hence the second "Save" tap after the file is built.
+async function offerFile(file, title, what) {
+  const useShare = isIOS && navigator.canShare?.({ files: [file] });
+  const mb = (file.size / 1048576).toFixed(1);
+  const r = await dialog({
+    title,
+    html: `<p>${what} <b>${mb} MB</b>.</p><p><small>${useShare
+      ? 'Tap Save, then choose <b>Save to Files</b>, AirDrop, Messages or Mail.'
+      : 'It downloads to this device.'}</small></p>`,
+    buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Save', value: 'save', cls: 'primary' }],
+  });
+  if (r.button !== 'save') return;
+  if (useShare) {
+    try { await navigator.share({ files: [file], title: file.name }); }
+    catch (e) { if (e.name !== 'AbortError') downloadBlob(file, file.name); }
+  } else downloadBlob(file, file.name);
+}
+
+async function exportMapKmz() {
+  toast('Preparing map…', 60000);
+  try {
+    let img = await store.getImage(S.map.id);
+    // Big PNGs (e.g. from GeoTIFFs) become a high-quality JPEG: several times smaller to text or AirDrop
+    if (img.type === 'image/png' && img.size > 2e6) {
+      const bm = await createImageBitmap(img);
+      const cv = document.createElement('canvas');
+      cv.width = bm.width; cv.height = bm.height;
+      const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(bm, 0, 0);
+      bm.close?.();
+      img = await canvasBlob(cv, 'image/jpeg', 0.9);
+    }
+    const ext = img.type === 'image/png' ? 'png' : 'jpg';
+    const g = S.geo, W = S.map.width, H = S.map.height;
+    // Corners in KML LatLonQuad order (lower-left, lower-right, upper-right, upper-left) as lon,lat
+    const quad = [[0, H], [W, H], [W, 0], [0, 0]].map(([x, y]) => { const [lat, lon] = g.toLL(x, y); return `${lon.toFixed(7)},${lat.toFixed(7)}`; }).join(' ');
+    const name = esc(S.map.name);
+    const kml = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
+<Document><name>${name}</name>
+  <GroundOverlay><name>${name}</name><Icon><href>files/map.${ext}</href></Icon>
+    <gx:LatLonQuad><coordinates>${quad}</coordinates></gx:LatLonQuad>
+  </GroundOverlay>
+${kmlPlacemarks()}
+</Document>
+</kml>
+`;
+    const { zipSync, strToU8 } = await import(FFLATE_URL);
+    const zip = zipSync({ 'doc.kml': strToU8(kml), [`files/map.${ext}`]: [new Uint8Array(await img.arrayBuffer()), { level: 0 }] });
+    toast('Map ready', 800);
+    const what = featureSummary(S.map.features);
+    await offerFile(new File([zip], `${fileBase()}.kmz`, { type: 'application/vnd.google-earth.kmz' }), 'Map ready',
+      `<b>${esc(S.map.name)}</b>${what ? ` with ${what}` : ''}, lined up for GPS.`);
+  } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
+}
+
+async function exportMapPicture() {
+  const img = await store.getImage(S.map.id);
+  const ext = img.type === 'image/png' ? 'png' : 'jpg';
+  await offerFile(new File([img], `${fileBase()}.${ext}`, { type: img.type || 'image/jpeg' }), 'Map picture', `<b>${esc(S.map.name)}</b> as a picture.`);
+}
 const fileBase = () => S.map.name.replace(/[^\w-]+/g, '_');
 
-function exportKml() {
+function kmlPlacemarks() {
   const x = (s) => esc(s);
   const abgr = (hex) => 'ff' + hex.slice(5, 7) + hex.slice(3, 5) + hex.slice(1, 3);
-  const pms = S.map.features.map((f) => {
+  return S.map.features.map((f) => {
     const style = `<Style><IconStyle><color>${abgr(f.color)}</color></IconStyle><LineStyle><color>${abgr(f.color)}</color><width>3</width></LineStyle></Style>`;
     const coords = f.coords.map(([lat, lon]) => `${lon},${lat}`).join(' ');
-    const geom = f.type === 'pin' ? `<Point><coordinates>${coords}</coordinates></Point>` : `<LineString><tessellate>1</tessellate><coordinates>${coords}</coordinates></LineString>`;
+    // Rides with timestamps go out as gx:Track, so they come back in as rides (and Google Earth shows the times)
+    const geom = f.type === 'pin' ? `<Point><coordinates>${coords}</coordinates></Point>`
+      : f.type === 'track' && f.times?.length === f.coords.length
+        ? `<gx:Track>${f.times.map((t) => `<when>${t}</when>`).join('')}${f.coords.map(([lat, lon]) => `<gx:coord>${lon} ${lat} 0</gx:coord>`).join('')}</gx:Track>`
+        : `<LineString><tessellate>1</tessellate><coordinates>${coords}</coordinates></LineString>`;
     return `  <Placemark><name>${x(f.name)}</name>${f.note ? `<description>${x(f.note)}</description>` : ''}${style}${geom}</Placemark>`;
   }).join('\n');
-  const kml = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n<Document><name>${x(S.map.name)}</name>\n${pms}\n</Document>\n</kml>\n`;
+}
+function exportKml() {
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">\n<Document><name>${esc(S.map.name)}</name>\n${kmlPlacemarks()}\n</Document>\n</kml>\n`;
   download(`${fileBase()}.kml`, kml, 'application/vnd.google-earth.kml+xml');
 }
 
