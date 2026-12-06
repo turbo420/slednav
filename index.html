@@ -62,7 +62,12 @@
     </div>
 
     <div id="stage">
+      <div id="baseMap"></div>
       <canvas id="canvas"></canvas>
+      <div class="base-layers" role="group" aria-label="Map style">
+        <button data-layer="Topo">Topo</button><button data-layer="Street">Street</button><button data-layer="Satellite">Satellite</button>
+      </div>
+      <div id="baseNote" class="base-note hidden"></div>
       <div id="crosshair" aria-hidden="true"></div>
       <div id="banner" class="banner hidden"></div>
       <div id="navPanel" class="nav hidden">
@@ -122,30 +127,6 @@
     <div id="lock" class="lock hidden">
       <button id="lockSos" class="sos lock-sos">SOS</button>
       <button id="unlock" class="unlock">&#128274; Hold to unlock<span id="unlockFill"></span></button>
-    </div>
-  </section>
-
-  <!-- ============ Basemap: world map with you, your trail maps and spots ============ -->
-  <section id="basemap" class="screen">
-    <header class="bar">
-      <button id="baseBack" class="ghost" aria-label="Back">&#8592;</button>
-      <div class="title-wrap">
-        <h2>Basemap</h2>
-        <div id="baseReadout" class="readout">&nbsp;</div>
-      </div>
-      <button id="baseSos" class="sos">SOS</button>
-    </header>
-    <div id="baseStage">
-      <div id="baseMap"></div>
-      <div class="base-layers" role="group" aria-label="Map style">
-        <button data-layer="Topo">Topo</button><button data-layer="Street">Street</button><button data-layer="Satellite">Satellite</button>
-      </div>
-      <div class="fab-col">
-        <button id="baseLocate" class="fab" title="Center on my location" aria-label="Center on me">&#9678;</button>
-        <button id="baseZoomIn" class="fab" aria-label="Zoom in">+</button>
-        <button id="baseZoomOut" class="fab" aria-label="Zoom out">&minus;</button>
-      </div>
-      <div id="baseNote" class="base-note hidden"></div>
     </div>
   </section>
 

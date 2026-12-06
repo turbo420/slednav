@@ -45,9 +45,11 @@ Share → Add to Home Screen.
 
 ## Map features
 
-- **Basemap** (main screen → Open basemap): a world map in Topo, Street or Satellite showing you, your pins, truck spot and
-  meet-ups. Settings can also outline each of your trail maps on it (tap one to open it). Areas you've looked at with
-  signal are kept on the phone and still show with no signal.
+- **Basemap** (main screen → Open basemap): a world map in Topo, Street or Satellite that works like a trail map:
+  the same dashboard (speed, ride, time, heading, elevation), Ride recording, Pin, Truck, Meet-up, Measure, lock,
+  SOS and Settings. It starts centred on you. Its pins and rides are kept with the basemap and included in backups.
+  Settings can also outline each of your trail maps on it (tap one to open it; a ride in progress carries over).
+  Areas you've looked at with signal are kept on the phone and still show with no signal.
 - **Automatic map switching** (Settings): ride off the edge of one map and SledNav opens the imported map that covers
   where you are, keeping your ride recording and zoom.
 

@@ -70,22 +70,19 @@ button.sos { background: var(--danger); color: #fff; font-weight: 800; letter-sp
 }
 .basemap-card:active span { filter: brightness(.9); }
 
-/* Basemap screen */
-#baseStage { position: relative; flex: 1; overflow: hidden; background: #dde3ea; }
-#baseMap { position: absolute; inset: 0; }
+/* Basemap: the map screen with a live world map under the (transparent) canvas */
+#baseMap { position: absolute; inset: 0; z-index: 0; display: none; }
+body.on-basemap #baseMap { display: block; }
+body.on-basemap #canvas { pointer-events: none; filter: none; z-index: 1; }   /* Leaflet takes the gestures */
 #baseMap .leaflet-tile-pane { filter: var(--map-filter); }
-.base-layers { position: absolute; top: .6rem; left: 50%; transform: translateX(-50%); z-index: 500; display: flex; background: var(--card); border-radius: 12px; box-shadow: 0 2px 8px #0004; overflow: hidden; }
+.base-layers { position: absolute; top: .6rem; left: 50%; transform: translateX(-50%); z-index: 5; display: none; background: var(--card); border-radius: 12px; box-shadow: 0 2px 8px #0004; overflow: hidden; }
+body.on-basemap .base-layers { display: flex; }
 .base-layers button { border-radius: 0; min-height: 40px; padding: .3em .9em; font-weight: 600; }
 .base-layers button.on { background: var(--ice); color: #fff; }
-#baseStage .fab-col { z-index: 500; bottom: 1.6rem; }
-.base-note { position: absolute; left: .7rem; right: 4.6rem; bottom: 1.6rem; z-index: 500; background: #000a; color: #fff; padding: .5rem .7rem; border-radius: 10px; font-size: .85rem; }
-.base-me { width: 46px; height: 46px; }
-.base-me canvas { width: 46px; height: 46px; display: block; }
-.base-spot { width: 34px; height: 34px; }
-.base-spot img { width: 34px; height: 34px; display: block; filter: drop-shadow(0 1px 3px #0007); }
+.base-note { position: absolute; left: .7rem; right: 4.6rem; bottom: 1rem; z-index: 5; background: #000a; color: #fff; padding: .5rem .7rem; border-radius: 10px; font-size: .85rem; }
 .base-map-label { position: absolute; transform: translate(-50%, -100%); margin-top: -4px; white-space: nowrap; max-width: 70vw; overflow: hidden; text-overflow: ellipsis;
   background: #ff6b1a; color: #fff; border-radius: 8px; font: 700 .85rem system-ui, sans-serif; padding: 3px 9px; box-shadow: 0 1px 4px #0005; cursor: pointer; }
-.base-pin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 1px 3px #0007; }
+#stage > :not(#baseMap):not(#canvas) { z-index: 2; }
 .map-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .8rem; margin-top: 1rem; }
 .map-card { background: var(--card); border-radius: var(--radius); overflow: hidden; box-shadow: 0 1px 3px #0003; display: flex; flex-direction: column; }
 .map-card img { width: 100%; height: 150px; object-fit: cover; background: #ccd; cursor: pointer; filter: var(--map-filter); }

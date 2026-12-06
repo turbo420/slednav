@@ -1,5 +1,5 @@
 ﻿// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
-const VERSION = 'slednav-v25';
+const VERSION = 'slednav-v26';
 // Basemap tiles you've viewed, kept across app updates so they work with no signal
 const TILES = 'slednav-tiles', TILE_MAX = 6000;
 const isTile = (u) => /^https:\/\/([abc]\.tile\.opentopomap\.org|tile\.openstreetmap\.org|server\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery)\//.test(u);

@@ -721,7 +721,7 @@ function featureSummary(features) {
     .filter(([c]) => c).map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`).join(' · ');
 }
 async function renderLibrary() {
-  const maps = (await store.allMaps()).sort((a, b) => b.created - a.created);
+  const maps = (await store.allMaps()).filter((m) => !isBase(m)).sort((a, b) => b.created - a.created);
   $('emptyHint').classList.toggle('hidden', maps.length > 0);
   $('mapList').innerHTML = maps.map((m) => `
     <div class="map-card" data-id="${m.id}">
@@ -787,6 +787,7 @@ async function openMap(m, { quiet = false } = {}) {
   let tidy = false;
   for (const f of m.features || []) if (f.type === 'track' && f.hidden === undefined && f.id !== S.track?.id) { f.hidden = true; tidy = true; }
   if (tidy) store.putMap(m);
+  leaveBasemap();
   S.map = m;
   S.geo = buildGeo(m.geoPoints);
   S.img = img;
@@ -809,6 +810,7 @@ async function closeMap() {
   if (!S.sosOpen) stopGps();
   S.img?.close?.();
   S.map = S.img = S.geo = null;
+  leaveBasemap();
   $('drawer').classList.remove('open');
   $('viewer').classList.remove('active');
   $('library').classList.add('active');
@@ -825,8 +827,10 @@ function resize() {
   canvas.width = Math.round(r.width * dpr());
   canvas.height = Math.round(r.height * dpr());
   S.dirty = true;
+  if (BASE.on && BASE.map) { BASE.map.invalidateSize(); baseSync(); }
 }
 function fitView() {
+  if (BASE.on) return;
   const r = canvas.getBoundingClientRect();
   const s = Math.min(r.width / S.map.width, r.height / S.map.height) * 0.95;
   S.view = { s, tx: (r.width - S.map.width * s) / 2, ty: (r.height - S.map.height * s) / 2 };
@@ -835,6 +839,7 @@ function fitView() {
 const toScreen = (px, py) => [px * S.view.s + S.view.tx, py * S.view.s + S.view.ty];
 const toImage = (sx, sy) => [(sx - S.view.tx) / S.view.s, (sy - S.view.ty) / S.view.s];
 function zoomAt(factor, sx, sy) {
+  if (BASE.on) return BASE.map.setZoomAround([sx, sy], BASE.map.getZoom() + (factor > 1 ? 1 : -1));
   const r = canvas.getBoundingClientRect();
   const minS = Math.min(r.width / S.map.width, r.height / S.map.height) * 0.5;
   const ns = Math.min(Math.max(S.view.s * factor, minS), 20);
@@ -845,6 +850,8 @@ function zoomAt(factor, sx, sy) {
   S.dirty = true;
 }
 function centerOn(px, py) {
+  // (following you from a zoomed-out world view: come in close enough to ride by)
+  if (BASE.on) return BASE.map.setView(BASE_GEO.toLL(px, py), Math.max(BASE.map.getZoom(), S.follow ? 12 : 0), { animate: false });
   const r = canvas.getBoundingClientRect();
   S.view.tx = r.width / 2 - px * S.view.s;
   S.view.ty = r.height / 2 - py * S.view.s;
@@ -858,16 +865,18 @@ const center = () => { const r = canvas.getBoundingClientRect(); return toImage(
 const COLORS = ['#d9412b', '#2b7de0', '#2f9e44', '#9c36b5', '#e0702b', '#1d1f1c'];
 function draw() {
   requestAnimationFrame(draw);
-  if (!S.map || !S.img || !S.dirty) return;
+  if (!S.map || (!S.img && !BASE.on) || !S.dirty) return;
   S.dirty = false;
   const k = dpr();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(k * S.view.s, 0, 0, k * S.view.s, k * S.view.tx, k * S.view.ty);
   ctx.imageSmoothingQuality = 'high';
-  ctx.shadowColor = '#0004'; ctx.shadowBlur = 8 / S.view.s;
-  ctx.drawImage(S.img, 0, 0);
-  ctx.shadowBlur = 0;
+  if (S.img) {                                        // on the basemap, Leaflet draws the map underneath
+    ctx.shadowColor = '#0004'; ctx.shadowBlur = 8 / S.view.s;
+    ctx.drawImage(S.img, 0, 0);
+    ctx.shadowBlur = 0;
+  }
   ctx.setTransform(k, 0, 0, k, 0, 0); // screen-space overlays
 
   const g = S.geo;
@@ -1207,7 +1216,6 @@ function onFix(p) {
   updateDash(); updateNav(); checkFuel();
   autoSwitchMap();
   if (S.sosOpen) renderSos();
-  if (BASE.on) baseUpdateMe();
 }
 
 // ================================================================
@@ -1287,7 +1295,10 @@ function renderFeatures() {
 async function showRide(f) {
   f.hidden = false;
   $('drawer').classList.remove('open');
-  if (S.geo && f.coords.length) {
+  if (BASE.on && f.coords.length) {
+    S.follow = false; $('btnLocate').classList.remove('on');
+    BASE.map.fitBounds(f.coords, { padding: [40, 40], maxZoom: 16 });
+  } else if (S.geo && f.coords.length) {
     const px = f.coords.map((c) => S.geo.toPx(...c)), xs = px.map((p) => p[0]), ys = px.map((p) => p[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
     const { width: w, height: h } = canvas.getBoundingClientRect();
@@ -1430,16 +1441,45 @@ async function addCalPoint(px, py) {
   updateCal(); refMarkers(); S.dirty = true;
 }
 
-// ---- Basemap: a world map (topo / street / satellite) with you, your trail maps, pins and spots ----
-// Tiles you've looked at are kept by the service worker, so areas you viewed with signal still show without it.
-const BASE = { on: false, map: null, layers: null, cur: null, me: null, spots: null, outlines: null };
+// ---- Basemap: a world map (topo / street / satellite) used like any trail map ----
+// It opens in the same map screen, so the dashboard, Ride, Pin, Truck, Meet-up, More, lock and SOS all work.
+// Its pins and rides live in a map record of their own (BASE_ID, no picture). Leaflet draws the tiles and
+// takes the gestures; the canvas on top draws pins, rides and you, kept in step through a Web Mercator
+// "georeference" (BASE_GEO). Tiles you've looked at are kept by the service worker for use without signal.
+const BASE_ID = 'basemap', BASE_Z = 14, WORLD = 256 * 2 ** BASE_Z;
+const BASE = { on: false, map: null, layers: null, cur: null, outlines: null };
 const BASE_VIEW_KEY = 'slednav:baseView', BASE_LAYER_KEY = 'slednav:baseLayer';
+const BASE_GEO = {
+  toPx(lat, lon) {
+    const s = Math.sin(rad(Math.max(-85, Math.min(85, lat))));
+    return [(lon + 180) / 360 * WORLD, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * WORLD];
+  },
+  toLL(x, y) {
+    const n = Math.PI - 2 * Math.PI * y / WORLD;
+    return [180 / Math.PI * Math.atan(Math.sinh(n)), x / WORLD * 360 - 180];
+  },
+  pxPerMeter: (lat) => WORLD / (40075016.686 * Math.cos(rad(lat))),
+  rms: 0,
+};
+const isBase = (m) => m?.id === BASE_ID;
+
 async function openBasemap() {
   let L;
   try { L = await loadLeaflet(); } catch { return toast('The basemap needs signal the first time you open it', 4000); }
-  $('library').classList.remove('active');
-  $('basemap').classList.add('active');
+  const rec = (await store.allMaps()).find(isBase) ||
+    { id: BASE_ID, name: 'Basemap', created: 0, width: WORLD, height: WORLD, geoPoints: null, features: [] };
+  const old = S.img;
+  S.map = rec; S.geo = BASE_GEO; S.img = null;
+  old?.close?.();
   BASE.on = true;
+  document.body.classList.add('on-basemap');
+  S.follow = true; $('btnLocate').classList.add('on');      // the basemap starts on you (drag the map to look around)
+  S.wasOnMap = true;
+  $('mapTitle').textContent = 'Basemap';
+  $('library').classList.remove('active');
+  $('viewer').classList.add('active');
+  setMode('view');
+  resize();
   if (!BASE.map) {
     const attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
     const opt = { crossOrigin: true, keepBuffer: 4 };
@@ -1450,48 +1490,49 @@ async function openBasemap() {
       Satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
         { ...opt, maxZoom: 19, attribution: 'Imagery &copy; Esri' }),
     };
-    BASE.map = L.map('baseMap', { zoomControl: false, attributionControl: true }).setView([45, -95], 4);
+    // No zoom animation: the canvas on top follows the map exactly, frame by frame
+    BASE.map = L.map('baseMap', { zoomControl: false, zoomAnimation: false, fadeAnimation: true, maxZoom: 19 }).setView([45, -95], 4);
+    BASE.map.attributionControl.setPosition('bottomleft');
     BASE.outlines = L.layerGroup().addTo(BASE.map);
-    BASE.spots = L.layerGroup().addTo(BASE.map);
+    BASE.map.on('move zoom viewreset resize', baseSync);
     BASE.map.on('moveend', () => {
+      if (!BASE.on) return;
       const c = BASE.map.getCenter();
       localStorage.setItem(BASE_VIEW_KEY, JSON.stringify({ lat: c.lat, lon: c.lng, z: BASE.map.getZoom() }));
-      baseReadout();
     });
-    BASE.map.on('dragstart', () => { BASE.follow = false; $('baseLocate').classList.remove('on'); });
+    BASE.map.on('dragstart', () => { S.follow = false; $('btnLocate').classList.remove('on'); });
+    BASE.map.on('click', (e) => onTap(e.containerPoint.x, e.containerPoint.y));
     document.querySelectorAll('.base-layers [data-layer]').forEach((b) => { b.onclick = () => baseLayer(b.dataset.layer); });
-    $('baseZoomIn').onclick = () => BASE.map.zoomIn();
-    $('baseZoomOut').onclick = () => BASE.map.zoomOut();
-    $('baseLocate').onclick = () => {
-      if (!S.pos) { if (S.gpsErr) { S.gpsRetry = true; startGps(); return gpsHelp(); } startGps(); return toast('Finding your location…'); }
-      BASE.follow = true; $('baseLocate').classList.add('on');
-      BASE.map.setView([S.pos.lat, S.pos.lon], Math.max(BASE.map.getZoom(), 13));
-    };
-    $('baseBack').onclick = closeBasemap;
-    $('baseSos').onclick = openSos;
   }
   baseLayer(localStorage.getItem(BASE_LAYER_KEY) || 'Topo');
-  const maps = await store.allMaps();
-  baseDrawMaps(maps);
+  baseDrawMaps(await store.allMaps());
   startGps();
+  updateDash(); updateNav();
+  $('baseNote').textContent = 'No signal: only areas you looked at before with signal will show.';
+  $('baseNote').classList.toggle('hidden', navigator.onLine);
   requestAnimationFrame(() => {
     BASE.map.invalidateSize();
     const v = JSON.parse(localStorage.getItem(BASE_VIEW_KEY) || 'null');
-    if (S.pos) BASE.map.setView([S.pos.lat, S.pos.lon], 12);
+    if (S.pos) BASE.map.setView([S.pos.lat, S.pos.lon], 13);
     else if (v) BASE.map.setView([v.lat, v.lon], v.z);
-    else if (BASE.outlines.getLayers().length) BASE.map.fitBounds(L.featureGroup(BASE.outlines.getLayers()).getBounds(), { padding: [30, 30] });
-    baseUpdateMe(); baseReadout();
+    baseSync();
   });
-  $('baseNote').classList.toggle('hidden', navigator.onLine);
-  $('baseNote').textContent = 'No signal: only areas you looked at before with signal will show.';
 }
-function closeBasemap() {
-  BASE.on = false; BASE.follow = false; $('baseLocate').classList.remove('on');
-  if (!S.sosOpen) stopGps();
-  BASE.me?.remove(); BASE.me = null;
-  $('basemap').classList.remove('active');
-  $('library').classList.add('active');
-  renderLibrary();
+// Leaving the basemap for the library or a trail map
+function leaveBasemap() {
+  if (!BASE.on) return;
+  BASE.on = false;
+  document.body.classList.remove('on-basemap');
+  $('baseNote').classList.add('hidden');
+}
+// Keep the canvas's view transform equal to Leaflet's, so everything the canvas draws sits on the right spot
+function baseSync() {
+  if (!BASE.on) return;
+  const z = BASE.map.getZoom(), s = 2 ** (z - BASE_Z);
+  const c = BASE.map.getCenter(), [px, py] = BASE_GEO.toPx(c.lat, c.lng);
+  const cp = BASE.map.latLngToContainerPoint(c);
+  S.view = { s, tx: cp.x - px * s, ty: cp.y - py * s };
+  S.dirty = true;
 }
 function baseLayer(name) {
   const l = BASE.layers[name] || BASE.layers.Topo;
@@ -1499,68 +1540,28 @@ function baseLayer(name) {
   localStorage.setItem(BASE_LAYER_KEY, name);
   document.querySelectorAll('.base-layers [data-layer]').forEach((b) => b.classList.toggle('on', b.dataset.layer === name));
 }
-function baseReadout() {
-  const c = S.pos || (BASE.map && { lat: BASE.map.getCenter().lat, lon: BASE.map.getCenter().lng });
-  $('baseReadout').textContent = c ? (S.pos ? '◎ ' : '✛ ') + fmtLL(c.lat, c.lon) : '';
-}
-// Each georeferenced trail map as an outline you can tap to open; plus pins, truck and meet-ups
+// Outlines of your trail maps (Settings → on/off); tap one to open that map
 function baseDrawMaps(maps) {
   const L = REF.L;
-  BASE.outlines.clearLayers(); BASE.spots.clearLayers();
+  BASE.outlines.clearLayers();
+  if (!settings.baseOutlines) return;
   for (const m of maps) {
-    const g = m.geoPoints && buildGeo(m.geoPoints);
+    const g = !isBase(m) && m.geoPoints && buildGeo(m.geoPoints);
     if (!g) continue;
-    if (settings.baseOutlines) baseOutline(L, m, g);
-    for (const f of m.features || []) {
-      if (f.type !== 'pin') continue;
-      L.marker(f.coords[0], { icon: L.divIcon({ className: '', html: `<div class="base-pin" style="background:${f.color}"></div>`, iconSize: [14, 14], iconAnchor: [7, 7] }) })
-        .bindTooltip(esc(f.name), { direction: 'top', offset: [0, -6] }).addTo(BASE.spots);
-    }
-  }
-  baseSpots(L);
-}
-// A trail map's outline with its name on the top edge; tap either to open the map (Settings can turn these off)
-function baseOutline(L, m, g) {
     const corners = [[0, 0], [m.width, 0], [m.width, m.height], [0, m.height]].map(([x, y]) => g.toLL(x, y));
     const ask = async () => {
       const r = await dialog({ title: m.name, html: `<p><small>${featureSummary(m.features)}</small></p>`,
         buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Open this map', value: 'open', cls: 'primary' }] });
-      if (r.button === 'open') { closeBasemap(); openMap(m); }
+      if (r.button !== 'open') return;
+      if (S.track && S.pos) await switchToMap(m);   // a ride in progress carries on, on the trail map
+      else openMap(m);
     };
-    L.polygon(corners, { color: '#ff6b1a', weight: 3, fillColor: '#ff6b1a', fillOpacity: 0.08 }).on('click', ask).addTo(BASE.outlines);
-    // Name tag on the top edge, so it never sits on top of you in the middle
+    L.polygon(corners, { color: '#ff6b1a', weight: 3, fillColor: '#ff6b1a', fillOpacity: 0.08, bubblingMouseEvents: false })
+      .on('click', ask).addTo(BASE.outlines);
     const top = [(corners[0][0] + corners[1][0]) / 2, (corners[0][1] + corners[1][1]) / 2];
     L.marker(top, { icon: L.divIcon({ className: '', html: `<div class="base-map-label">${esc(m.name)}</div>`, iconSize: [0, 0] }) })
       .on('click', ask).addTo(BASE.outlines);
-}
-function baseSpots(L) {
-  const truck = getTruck();
-  if (truck) L.marker([truck.lat, truck.lon], { icon: L.divIcon({ className: 'base-spot', html: `<img src="${truckImg.src}" alt="">`, iconSize: [34, 34], iconAnchor: [17, 17] }) })
-    .bindTooltip('Truck', { direction: 'top', offset: [0, -16] }).addTo(BASE.spots);
-  for (const mu of getMeetups()) {
-    L.marker([mu.lat, mu.lon], { icon: L.divIcon({ className: '', html: `<div class="base-pin" style="background:${MEETUP_COLOR};width:18px;height:18px"></div>`, iconSize: [18, 18], iconAnchor: [9, 9] }) })
-      .bindTooltip('👥 ' + esc(mu.name), { direction: 'top', offset: [0, -8] }).addTo(BASE.spots);
   }
-}
-// "You are here": the same sled / blue dot as on trail maps, redrawn when the position or heading changes
-function baseUpdateMe() {
-  if (!BASE.map) return;
-  baseReadout();
-  if (!S.pos) return;
-  const L = REF.L;
-  if (!BASE.me) {
-    BASE.me = L.marker([S.pos.lat, S.pos.lon], { interactive: false, zIndexOffset: 1000,
-      icon: L.divIcon({ className: 'base-me', html: '<canvas width="92" height="92"></canvas>', iconSize: [46, 46], iconAnchor: [23, 23] }) }).addTo(BASE.map);
-  } else BASE.me.setLatLng([S.pos.lat, S.pos.lon]);
-  const cv = BASE.me.getElement()?.querySelector('canvas');
-  if (cv) {
-    const saved = ctx;
-    ctx = cv.getContext('2d');
-    ctx.setTransform(2, 0, 0, 2, 0, 0); ctx.clearRect(0, 0, 46, 46);
-    if (settings.marker === 'dot') drawDot(23, 23, myHeading()); else { ctx.translate(23, 23); ctx.scale(0.8, 0.8); drawMe(0, 0, myHeading()); }
-    ctx = saved;
-  }
-  if (BASE.follow) BASE.map.panTo([S.pos.lat, S.pos.lon], { animate: true });
 }
 
 // ---- Reference map: line up the trail map against a real map (needs signal) ----
@@ -1701,6 +1702,15 @@ async function importFeatures(file) {
 async function exportFeatures() {
   const n = S.map.features.length;
   const items = [];
+  if (BASE.on) {                                     // the basemap has no picture of its own: just pins and rides
+    if (!n) return toast('No pins or rides on the basemap yet');
+    const r = await dialog({ title: 'Export', html: `<p><small>Your basemap ${featureSummary(S.map.features)}: GPX for GPS units, KML for Google Earth.</small></p>
+      <div class="menu"><button value="gpx"><span>📍</span>Pins &amp; rides (GPX)</button><button value="kml"><span>🌍</span>Pins &amp; rides (KML)</button></div>`,
+      buttons: [{ label: 'Cancel', value: 'no' }] });
+    if (r.button === 'gpx') exportGpx();
+    if (r.button === 'kml') exportKml();
+    return;
+  }
   if (S.geo) items.push(['gpdf', '📄', 'GeoPDF'], ['gtif', '🗺', 'GeoTIFF'], ['map', '🌐', 'Map (KMZ)']);
   items.push(['jpg', '🖼', 'Whole map picture (JPG)']);
   if (n) items.push(['gpx', '📍', 'Pins & rides (GPX)'], ['kml', '🌍', 'Pins & rides (KML)']);
@@ -2107,7 +2117,7 @@ async function findCoveringMap(lat, lon) {
 }
 
 async function goToMeetup(m, navigate) {
-  const map = await findCoveringMap(m.lat, m.lon);
+  const map = BASE.on ? S.map : await findCoveringMap(m.lat, m.lon);     // the basemap covers everywhere
   if (!map) return toast('None of your maps cover this spot yet', 3500);
   if (S.map?.id !== map.id) { if (S.map) await closeMap(); await openMap(map); }
   S.follow = false; $('btnLocate').classList.remove('on');
@@ -2416,6 +2426,7 @@ async function openSettings() {
   settings.contactPhone = v.cphone.trim();
   saveSettings();
   applyTheme(); updateDash(); updateNav(); S.dirty = true;
+  if (BASE.on) store.allMaps().then(baseDrawMaps);
   if (S.sosOpen) renderSos();
   toast('Settings saved');
 }
@@ -2428,7 +2439,7 @@ async function moreMenu() {
     ['measure', '📏', 'Measure'], ['backup', '💾', 'Backup'], ['lock', '🔒', 'Lock touch'], ['fit', '⤢', 'Whole map'],
     ['import', '⬆', 'Import trails'], ['export', '⬇', 'Export'],
     ['calibrate', '🎯', 'Calibrate'], ['settings', '⚙', 'Settings'],
-  ];
+  ].filter(([v]) => !(BASE.on && (v === 'fit' || v === 'calibrate')));
   const r = await dialog({
     title: 'More',
     html: `<div class="menu">${items.map(([v, i, l]) => `<button value="${v}"><span>${i}</span>${l}</button>`).join('')}</div>`,
@@ -2510,6 +2521,7 @@ async function createBackup() {
   const files = {};
   const maps = [];
   for (const m of await store.allMaps()) {
+    if (isBase(m)) { if (m.features?.length) maps.push({ ...m, image: null }); continue; }  // basemap: pins and rides only
     const blob = await store.getImage(m.id);
     if (!blob) continue;
     const type = blob.type || 'image/jpeg';
@@ -2525,7 +2537,7 @@ async function createBackup() {
   const name = `SledNav-backup-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.zip`;
   return {
     file: new File([zipSync(files)], name, { type: 'application/zip' }),
-    maps: maps.length,
+    maps: maps.filter((m) => !isBase(m)).length,
     items: maps.reduce((s, m) => s + (m.features?.length || 0), 0),
   };
 }
@@ -2598,6 +2610,13 @@ async function applyRestore(man, files, replace) {
   const have = new Set((await store.allMaps()).map((m) => m.id));
   let added = 0, skipped = 0;
   for (const m of man.maps) {
+    if (isBase(m)) {                                  // basemap pins and rides: add the ones this phone doesn't have
+      const cur = (await store.allMaps()).find(isBase);
+      const feats = Array.isArray(m.features) ? m.features : [];
+      if (cur) { const ids = new Set(cur.features.map((f) => f.id)); cur.features.push(...feats.filter((f) => !ids.has(f.id))); await store.putMap(cur); }
+      else { const { image, imageType, ...meta } = m; await store.putMap({ ...meta, width: WORLD, height: WORLD, features: feats }); }
+      continue;
+    }
     const bytes = files[m.image];
     if (typeof m.id !== 'string' || !bytes || !(m.width > 0 && m.height > 0)) { skipped++; continue; }
     if (have.has(m.id)) { skipped++; continue; }
