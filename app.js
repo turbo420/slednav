@@ -2311,7 +2311,7 @@ function updateDash() {
   const st = S.track?.stats;
   $('dDist').textContent = st ? fmtDist(st.dist) : '–';
   $('dTime').textContent = st ? fmtDuration((Date.now() - st.start) / 1000) : '–';
-  $('dHead').textContent = S.course != null ? `${cardinal(S.course)} ${Math.round(S.course)}°` : '–';
+  $('dHead').textContent = S.course != null ? cardinal(S.course) : '–';
   $('dElev').textContent = fmtElev(S.pos?.alt);
   checkFuel();
 }
