@@ -756,7 +756,7 @@ async function renderLibrary() {
 // Map viewer state
 // ================================================================
 const canvas = $('canvas');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d');   // swapped briefly to draw the location marker for the basemap
 const S = {
   map: null, img: null, geo: null,
   view: { s: 1, tx: 0, ty: 0 },
@@ -1206,6 +1206,7 @@ function onFix(p) {
   updateDash(); updateNav(); checkFuel();
   autoSwitchMap();
   if (S.sosOpen) renderSos();
+  if (BASE.on) baseUpdateMe();
 }
 
 // ================================================================
@@ -1426,6 +1427,132 @@ async function addCalPoint(px, py) {
   S.calPoints.push({ px, py, lat, lon });
   S.calPend = null;
   updateCal(); refMarkers(); S.dirty = true;
+}
+
+// ---- Basemap: a world map (topo / street / satellite) with you, your trail maps, pins and spots ----
+// Tiles you've looked at are kept by the service worker, so areas you viewed with signal still show without it.
+const BASE = { on: false, map: null, layers: null, cur: null, me: null, spots: null, outlines: null };
+const BASE_VIEW_KEY = 'slednav:baseView', BASE_LAYER_KEY = 'slednav:baseLayer';
+async function openBasemap() {
+  let L;
+  try { L = await loadLeaflet(); } catch { return toast('The basemap needs signal the first time you open it', 4000); }
+  $('library').classList.remove('active');
+  $('basemap').classList.add('active');
+  BASE.on = true;
+  if (!BASE.map) {
+    const attr = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+    const opt = { crossOrigin: true, keepBuffer: 4 };
+    BASE.layers = {
+      Topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { ...opt, maxZoom: 17, subdomains: 'abc',
+        attribution: attr + ', <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a> (CC-BY-SA)' }),
+      Street: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { ...opt, maxZoom: 19, attribution: attr }),
+      Satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        { ...opt, maxZoom: 19, attribution: 'Imagery &copy; Esri' }),
+    };
+    BASE.map = L.map('baseMap', { zoomControl: false, attributionControl: true }).setView([45, -95], 4);
+    BASE.outlines = L.layerGroup().addTo(BASE.map);
+    BASE.spots = L.layerGroup().addTo(BASE.map);
+    BASE.map.on('moveend', () => {
+      const c = BASE.map.getCenter();
+      localStorage.setItem(BASE_VIEW_KEY, JSON.stringify({ lat: c.lat, lon: c.lng, z: BASE.map.getZoom() }));
+      baseReadout();
+    });
+    BASE.map.on('dragstart', () => { BASE.follow = false; $('baseLocate').classList.remove('on'); });
+    document.querySelectorAll('.base-layers [data-layer]').forEach((b) => { b.onclick = () => baseLayer(b.dataset.layer); });
+    $('baseZoomIn').onclick = () => BASE.map.zoomIn();
+    $('baseZoomOut').onclick = () => BASE.map.zoomOut();
+    $('baseLocate').onclick = () => {
+      if (!S.pos) { if (S.gpsErr) { S.gpsRetry = true; startGps(); return gpsHelp(); } startGps(); return toast('Finding your location…'); }
+      BASE.follow = true; $('baseLocate').classList.add('on');
+      BASE.map.setView([S.pos.lat, S.pos.lon], Math.max(BASE.map.getZoom(), 13));
+    };
+    $('baseBack').onclick = closeBasemap;
+    $('baseSos').onclick = openSos;
+  }
+  baseLayer(localStorage.getItem(BASE_LAYER_KEY) || 'Topo');
+  const maps = await store.allMaps();
+  baseDrawMaps(maps);
+  startGps();
+  requestAnimationFrame(() => {
+    BASE.map.invalidateSize();
+    const v = JSON.parse(localStorage.getItem(BASE_VIEW_KEY) || 'null');
+    if (S.pos) BASE.map.setView([S.pos.lat, S.pos.lon], 12);
+    else if (v) BASE.map.setView([v.lat, v.lon], v.z);
+    else if (BASE.outlines.getLayers().length) BASE.map.fitBounds(L.featureGroup(BASE.outlines.getLayers()).getBounds(), { padding: [30, 30] });
+    baseUpdateMe(); baseReadout();
+  });
+  $('baseNote').classList.toggle('hidden', navigator.onLine);
+  $('baseNote').textContent = 'No signal: only areas you looked at before with signal will show.';
+}
+function closeBasemap() {
+  BASE.on = false; BASE.follow = false; $('baseLocate').classList.remove('on');
+  if (!S.sosOpen) stopGps();
+  BASE.me?.remove(); BASE.me = null;
+  $('basemap').classList.remove('active');
+  $('library').classList.add('active');
+  renderLibrary();
+}
+function baseLayer(name) {
+  const l = BASE.layers[name] || BASE.layers.Topo;
+  if (BASE.cur !== l) { BASE.cur?.remove(); l.addTo(BASE.map); BASE.cur = l; }
+  localStorage.setItem(BASE_LAYER_KEY, name);
+  document.querySelectorAll('.base-layers [data-layer]').forEach((b) => b.classList.toggle('on', b.dataset.layer === name));
+}
+function baseReadout() {
+  const c = S.pos || (BASE.map && { lat: BASE.map.getCenter().lat, lon: BASE.map.getCenter().lng });
+  $('baseReadout').textContent = c ? (S.pos ? '◎ ' : '✛ ') + fmtLL(c.lat, c.lon) : '';
+}
+// Each georeferenced trail map as an outline you can tap to open; plus pins, truck and meet-ups
+function baseDrawMaps(maps) {
+  const L = REF.L;
+  BASE.outlines.clearLayers(); BASE.spots.clearLayers();
+  for (const m of maps) {
+    const g = m.geoPoints && buildGeo(m.geoPoints);
+    if (!g) continue;
+    const corners = [[0, 0], [m.width, 0], [m.width, m.height], [0, m.height]].map(([x, y]) => g.toLL(x, y));
+    const ask = async () => {
+      const r = await dialog({ title: m.name, html: `<p><small>${featureSummary(m.features)}</small></p>`,
+        buttons: [{ label: 'Cancel', value: 'no' }, { label: 'Open this map', value: 'open', cls: 'primary' }] });
+      if (r.button === 'open') { closeBasemap(); openMap(m); }
+    };
+    L.polygon(corners, { color: '#ff6b1a', weight: 3, fillColor: '#ff6b1a', fillOpacity: 0.08 }).on('click', ask).addTo(BASE.outlines);
+    // Name tag on the top edge, so it never sits on top of you in the middle
+    const top = [(corners[0][0] + corners[1][0]) / 2, (corners[0][1] + corners[1][1]) / 2];
+    L.marker(top, { icon: L.divIcon({ className: '', html: `<div class="base-map-label">${esc(m.name)}</div>`, iconSize: [0, 0] }) })
+      .on('click', ask).addTo(BASE.spots);
+    for (const f of m.features || []) {
+      if (f.type !== 'pin') continue;
+      L.marker(f.coords[0], { icon: L.divIcon({ className: '', html: `<div class="base-pin" style="background:${f.color}"></div>`, iconSize: [14, 14], iconAnchor: [7, 7] }) })
+        .bindTooltip(esc(f.name), { direction: 'top', offset: [0, -6] }).addTo(BASE.spots);
+    }
+  }
+  const truck = getTruck();
+  if (truck) L.marker([truck.lat, truck.lon], { icon: L.divIcon({ className: 'base-spot', html: `<img src="${truckImg.src}" alt="">`, iconSize: [34, 34], iconAnchor: [17, 17] }) })
+    .bindTooltip('Truck', { direction: 'top', offset: [0, -16] }).addTo(BASE.spots);
+  for (const mu of getMeetups()) {
+    L.marker([mu.lat, mu.lon], { icon: L.divIcon({ className: '', html: `<div class="base-pin" style="background:${MEETUP_COLOR};width:18px;height:18px"></div>`, iconSize: [18, 18], iconAnchor: [9, 9] }) })
+      .bindTooltip('👥 ' + esc(mu.name), { direction: 'top', offset: [0, -8] }).addTo(BASE.spots);
+  }
+}
+// "You are here": the same sled / blue dot as on trail maps, redrawn when the position or heading changes
+function baseUpdateMe() {
+  if (!BASE.map) return;
+  baseReadout();
+  if (!S.pos) return;
+  const L = REF.L;
+  if (!BASE.me) {
+    BASE.me = L.marker([S.pos.lat, S.pos.lon], { interactive: false, zIndexOffset: 1000,
+      icon: L.divIcon({ className: 'base-me', html: '<canvas width="92" height="92"></canvas>', iconSize: [46, 46], iconAnchor: [23, 23] }) }).addTo(BASE.map);
+  } else BASE.me.setLatLng([S.pos.lat, S.pos.lon]);
+  const cv = BASE.me.getElement()?.querySelector('canvas');
+  if (cv) {
+    const saved = ctx;
+    ctx = cv.getContext('2d');
+    ctx.setTransform(2, 0, 0, 2, 0, 0); ctx.clearRect(0, 0, 46, 46);
+    if (settings.marker === 'dot') drawDot(23, 23, myHeading()); else { ctx.translate(23, 23); ctx.scale(0.8, 0.8); drawMe(0, 0, myHeading()); }
+    ctx = saved;
+  }
+  if (BASE.follow) BASE.map.panTo([S.pos.lat, S.pos.lon], { animate: true });
 }
 
 // ---- Reference map: line up the trail map against a real map (needs signal) ----
@@ -2560,6 +2687,7 @@ function wire() {
   $('btnPin').onclick = addPin;
   $('btnTrack').onclick = toggleTrack;
   $('btnMeet').onclick = meetupMenu;
+  $('btnBasemap').onclick = openBasemap;
   $('featInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importFeatures(f); };
 
   $('mUndo').onclick = () => { S.measure.pop(); updateMeasure(); S.dirty = true; };

@@ -1,5 +1,8 @@
-﻿// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
-const VERSION = 'slednav-v23';
+// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
+const VERSION = 'slednav-v24';
+// Basemap tiles you've viewed, kept across app updates so they work with no signal
+const TILES = 'slednav-tiles', TILE_MAX = 6000;
+const isTile = (u) => /^https:\/\/([abc]\.tile\.opentopomap\.org|tile\.openstreetmap\.org|server\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery)\//.test(u);
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'geo-utils.js', 'manifest.webmanifest', 'icon.svg'];
 const CDN = [
   'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs',
@@ -23,7 +26,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     // Only clear this app's own old caches (other apps on the same github.io origin share Cache Storage)
-    for (const k of await caches.keys()) if (k !== VERSION && /^(fieldmap|slednav)-/.test(k)) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== VERSION && k !== TILES && /^(fieldmap|slednav)-/.test(k)) await caches.delete(k);
     self.clients.claim();
   })());
 });
@@ -32,6 +35,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
+  if (isTile(req.url)) { e.respondWith(tile(req)); return; }
   const isCdn = req.url.startsWith('https://cdn.jsdelivr.net/');
   // Map tiles and place search (used while calibrating) go straight to the network
   if (!isCdn && new URL(req.url).origin !== location.origin) return;
@@ -55,3 +59,21 @@ self.addEventListener('fetch', (e) => {
     }
   })());
 });
+
+// Tiles: cache first (works offline), else network and keep a copy; trim the oldest when the cache gets big
+let tilePuts = 0;
+async function tile(req) {
+  const c = await caches.open(TILES);
+  const key = req.url.replace(/^https:\/\/[abc]\.tile\.opentopomap/, 'https://a.tile.opentopomap'); // one copy whatever the subdomain
+  const hit = await c.match(key);
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) {
+    await c.put(key, res.clone());
+    if (++tilePuts % 200 === 0) {
+      const keys = await c.keys();
+      for (const k of keys.slice(0, Math.max(0, keys.length - TILE_MAX))) await c.delete(k);
+    }
+  }
+  return res;
+}
