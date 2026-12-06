@@ -1269,13 +1269,38 @@ function renderFeatures() {
       <div class="info"><b>${esc(m.name)}</b>
         <small>${S.pos ? fmtDist(haversine([S.pos.lat, S.pos.lon], [m.lat, m.lon])) + ' away · ' : ''}${fmtLL(m.lat, m.lon)}</small></div>
     </div>`).join('') + `<b class="list-head">On this map</b>` : '';
-  $('featureList').innerHTML = muHtml + (fs.length ? fs.map((f) => `
+  // Imported files are listed as one row each (Hide / Remove the whole file), not item by item
+  const files = [...new Set(fs.filter((f) => f.src).map((f) => f.src))];
+  const fileHtml = files.map((src) => {
+    const items = fs.filter((f) => f.src === src), off = items.every((f) => f.hidden);
+    return `<div class="feature${off ? ' off' : ''}" data-src="${esc(src)}">
+      <span class="dot" style="background:${items[0].color}"></span>
+      <div class="info"><b>📂 ${esc(src)}</b><small>Imported · ${featureSummary(items)}${off ? ' · hidden' : ''}</small></div>
+      <button class="show-btn" data-file-show>${off ? 'Show' : 'Hide'}</button>
+      <button class="show-btn danger" data-file-del>Remove</button>
+    </div>`;
+  }).join('');
+  const own = fs.filter((f) => !f.src);
+  $('featureList').innerHTML = muHtml + fileHtml + (own.length ? own.map((f) => `
     <div class="feature${f.hidden ? ' off' : ''}" data-id="${f.id}">
       <span class="dot" style="background:${f.color}"></span>
       <div class="info"><b>${f.type === 'pin' ? '📍' : '〰'} ${esc(f.name)}</b>
         <small>${f.type === 'pin' ? fmtLL(...f.coords[0]) : fmtDist(pathLength(f.coords)) + (f.hidden ? ' · hidden' : '')}</small></div>
       ${f.type !== 'pin' && f !== S.track ? `<button class="show-btn" data-show="${f.id}">${f.hidden ? 'Show' : 'Hide'}</button>` : ''}
-    </div>`).join('') : '<p class="hint">No pins or rides on this map yet.</p>');
+    </div>`).join('') : files.length ? '' : '<p class="hint">No pins or rides on this map yet.</p>');
+  $('featureList').querySelectorAll('[data-src]').forEach((el) => {
+    const src = el.dataset.src, items = () => S.map.features.filter((f) => f.src === src);
+    el.querySelector('[data-file-show]').onclick = async () => {
+      const show = items().every((f) => f.hidden);
+      for (const f of items()) f.hidden = !show;
+      await save(); S.dirty = true; renderFeatures();
+    };
+    el.querySelector('[data-file-del]').onclick = async () => {
+      if (!(await confirmDlg('Remove import?', `Remove everything imported from "${src}" (${featureSummary(items())}) from this map?`))) return;
+      S.map.features = S.map.features.filter((f) => f.src !== src);
+      await save(); S.dirty = true; renderFeatures();
+    };
+  });
   $('featureList').querySelectorAll('.feature').forEach((el) => {
     el.querySelector('.info').onclick = el.dataset.mu
       ? () => meetupDialog(mus.find((m) => m.id === el.dataset.mu))
@@ -1687,6 +1712,7 @@ async function importFeatures(file) {
       const [x, y] = S.geo.toPx(...c);
       return x < 0 || y < 0 || x > mw || y > mh;
     })).length;
+    for (const f of fs) f.src = file.name;           // so the whole file can be hidden or removed in one go
     S.map.features.push(...fs);
     await save(); S.dirty = true; renderFeatures();
     toast(`Imported ${fs.length} item${fs.length === 1 ? '' : 's'}` + (outside ? ` (${outside} outside this map)` : ''), 3500);
@@ -2392,7 +2418,9 @@ function wireUnlock() {
 // Settings & themes
 // ================================================================
 function applyTheme() {
-  document.body.className = `theme-${settings.theme}`;
+  // Swap only the theme class: the body also carries state such as on-basemap
+  document.body.classList.remove(...[...document.body.classList].filter((c) => c.startsWith('theme-')));
+  document.body.classList.add(`theme-${settings.theme}`);
   document.querySelector('meta[name=theme-color]').content = settings.theme === 'day' ? '#14213d' : '#000000';
   S.dirty = true;
 }

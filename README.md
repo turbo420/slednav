@@ -65,7 +65,7 @@ Share → Add to Home Screen.
   where it thinks that spot is. From 5 points it checks them against each other and highlights one that's off,
   so you can remove it (✕) and redo it. Needs signal while calibrating (everything stays on the phone, nothing is uploaded);
   with no signal, tap ⌨ Type to enter coordinates instead. Real maps: © OpenStreetMap contributors, OpenTopoMap, Esri.
-- **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**.
+- **Pins, rides, measure** (distance and area), **import KML/KMZ/GPX trails**. Each imported file is one row in Pins & rides, with **Hide** and **Remove** for the whole file.
 - **Export** (More → Export): a calibrated map exports as a **GeoPDF** or **GeoTIFF** (WGS 84), the standard
   GPS-ready map files that open lined up in Avenza Maps, Gaia, QGIS, ArcGIS and SledNav on another phone. It also
   exports as one **KMZ** (map picture, its position and its pins and rides) for Google Earth. Any map also exports
