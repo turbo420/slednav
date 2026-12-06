@@ -1,4 +1,4 @@
-﻿// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
+// Offline cache: app shell + pdf.js from CDN. Bump VERSION when files change.
 const VERSION = 'slednav-v27';
 // Basemap tiles you've viewed, kept across app updates so they work with no signal
 const TILES = 'slednav-tiles', TILE_MAX = 6000;
