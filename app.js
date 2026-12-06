@@ -2236,7 +2236,7 @@ async function enableCompass() {
     if (S.compass == null || Math.abs(((h - S.compass + 540) % 360) - 180) > 2) S.dirty = true; // redraw the sled when you turn
     S.compass = h;
     const now = Date.now();
-    if (now - navThrottle > 200) { navThrottle = now; updateNav(); }
+    if (now - navThrottle > 200) { navThrottle = now; updateNav(); if (S.map) $('dHead').textContent = cardinal(myHeading()); }
   };
   window.addEventListener('deviceorientationabsolute', handler);
   window.addEventListener('deviceorientation', handler);
@@ -2311,7 +2311,9 @@ function updateDash() {
   const st = S.track?.stats;
   $('dDist').textContent = st ? fmtDist(st.dist) : '–';
   $('dTime').textContent = st ? fmtDuration((Date.now() - st.start) / 1000) : '–';
-  $('dHead').textContent = S.course != null ? cardinal(S.course) : '–';
+  // Travel direction when moving, else the way the phone faces (compass), else the last direction travelled
+  const h = (S.speed ?? 0) > 2 && S.course != null ? S.course : (S.compass ?? S.course);
+  $('dHead').textContent = h != null ? cardinal(h) : '–';
   $('dElev').textContent = fmtElev(S.pos?.alt);
   checkFuel();
 }
@@ -2714,7 +2716,11 @@ function wire() {
   $('btnZoomOut').onclick = () => zoomCenter(1 / 1.6);
 
   $('btnPin').onclick = addPin;
-  $('btnTrack').onclick = toggleTrack;
+  $('btnTrack').onclick = () => { enableCompass(); toggleTrack(); };
+  // Tapping the heading turns on the compass (iPhone asks once), so it shows which way you face when stopped
+  $('dHead').parentElement.onclick = () => enableCompass();
+  // Phones that don't need to ask permission get the compass straight away
+  if (typeof DeviceOrientationEvent !== 'undefined' && !DeviceOrientationEvent.requestPermission) enableCompass();
   $('btnMeet').onclick = meetupMenu;
   $('btnBasemap').onclick = openBasemap;
   $('featInput').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importFeatures(f); };
