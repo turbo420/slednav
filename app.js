@@ -2315,8 +2315,8 @@ function renderBackupStatus(mapCount) {
     : 'It\'s been a while. Back up so a lost or reset phone doesn\'t cost you your maps.';
   const row = $('backupRow');
   row.classList.toggle('stale', stale);
-  // When a backup is due, show the reminder above the maps instead of below them
-  $('mapList')[stale ? 'before' : 'after'](row);
+  // Always below the maps, so the maps come first
+  $('mapList').after(row);
   row.innerHTML = `<span>💾 Last backup: <b>${when}</b>${stale ? `<br><small>${why}</small>` : ''}${
     STORAGE.persisted ? '<br><small>🔒 Storage protected on this device</small>' : ''}</span>
     <button id="bkSave" class="primary">Back up</button><button id="bkLoad">Restore</button>`;
