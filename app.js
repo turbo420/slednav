@@ -60,6 +60,7 @@ const settings = {
   contactName: '', contactPhone: '',
   marker: 'sled',                                  // sled | dot (you-are-here marker)
   autoSwitch: true,                                // open the next map when you ride off this one
+  baseOutlines: false,                             // outline your trail maps on the basemap
   ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'),
 };
 const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
@@ -1509,6 +1510,17 @@ function baseDrawMaps(maps) {
   for (const m of maps) {
     const g = m.geoPoints && buildGeo(m.geoPoints);
     if (!g) continue;
+    if (settings.baseOutlines) baseOutline(L, m, g);
+    for (const f of m.features || []) {
+      if (f.type !== 'pin') continue;
+      L.marker(f.coords[0], { icon: L.divIcon({ className: '', html: `<div class="base-pin" style="background:${f.color}"></div>`, iconSize: [14, 14], iconAnchor: [7, 7] }) })
+        .bindTooltip(esc(f.name), { direction: 'top', offset: [0, -6] }).addTo(BASE.spots);
+    }
+  }
+  baseSpots(L);
+}
+// A trail map's outline with its name on the top edge; tap either to open the map (Settings can turn these off)
+function baseOutline(L, m, g) {
     const corners = [[0, 0], [m.width, 0], [m.width, m.height], [0, m.height]].map(([x, y]) => g.toLL(x, y));
     const ask = async () => {
       const r = await dialog({ title: m.name, html: `<p><small>${featureSummary(m.features)}</small></p>`,
@@ -1519,13 +1531,9 @@ function baseDrawMaps(maps) {
     // Name tag on the top edge, so it never sits on top of you in the middle
     const top = [(corners[0][0] + corners[1][0]) / 2, (corners[0][1] + corners[1][1]) / 2];
     L.marker(top, { icon: L.divIcon({ className: '', html: `<div class="base-map-label">${esc(m.name)}</div>`, iconSize: [0, 0] }) })
-      .on('click', ask).addTo(BASE.spots);
-    for (const f of m.features || []) {
-      if (f.type !== 'pin') continue;
-      L.marker(f.coords[0], { icon: L.divIcon({ className: '', html: `<div class="base-pin" style="background:${f.color}"></div>`, iconSize: [14, 14], iconAnchor: [7, 7] }) })
-        .bindTooltip(esc(f.name), { direction: 'top', offset: [0, -6] }).addTo(BASE.spots);
-    }
-  }
+      .on('click', ask).addTo(BASE.outlines);
+}
+function baseSpots(L) {
   const truck = getTruck();
   if (truck) L.marker([truck.lat, truck.lon], { icon: L.divIcon({ className: 'base-spot', html: `<img src="${truckImg.src}" alt="">`, iconSize: [34, 34], iconAnchor: [17, 17] }) })
     .bindTooltip('Truck', { direction: 'top', offset: [0, -16] }).addTo(BASE.spots);
@@ -2384,6 +2392,7 @@ async function openSettings() {
     title: 'Settings',
     html: `<label>Display</label>${seg('theme', [['day', '☀︎ Day'], ['sun', '◐ Bright sun'], ['night', '☾ Night']], settings.theme)}
       <label>Switch maps automatically when you ride off the edge</label>${seg('autoswitch', [['on', 'On'], ['off', 'Off']], settings.autoSwitch ? 'on' : 'off')}
+      <label>Outline my trail maps on the basemap</label>${seg('outlines', [['on', 'On'], ['off', 'Off']], settings.baseOutlines ? 'on' : 'off')}
       <label>My location marker</label>${seg('marker', [['sled', 'Snowmobile'], ['dot', 'Blue dot']], settings.marker)}
       <label>Units</label>${seg('units', [['imperial', 'mi · mph · ft'], ['metric', 'km · km/h · m']], settings.units)}`,
     fields: [
@@ -2399,6 +2408,7 @@ async function openSettings() {
   settings.units = v.units || settings.units;
   settings.marker = v.marker || settings.marker;
   if (v.autoswitch) settings.autoSwitch = v.autoswitch === 'on';
+  if (v.outlines) settings.baseOutlines = v.outlines === 'on';
   const newRange = parseFloat(v.fuel) > 0 ? parseFloat(v.fuel) * (settings.units === 'metric' ? 1000 : 1609.344) : 0;
   if (newRange && !settings.fuelRange) localStorage.setItem(FUEL_KEY, 0); // turning it on = assume a full tank
   settings.fuelRange = newRange;
