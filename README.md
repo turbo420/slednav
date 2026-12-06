@@ -14,7 +14,8 @@ Share → Add to Home Screen.
 - **Display themes**: Day, **Bright sun** (high contrast for snow glare) and **Night** (dark,
   dimmed map that saves battery).
 - **Ride dashboard**: speed, ride distance, ride time, heading and elevation. Stopping a ride shows
-  distance, total and moving time, average and top speed.
+  distance, total and moving time, average and top speed. A finished ride is saved but taken off the map;
+  Pins & rides → **Show** puts it back and zooms to it (**Hide** takes it off again).
 - **Fuel range**: set your full-tank range in Settings. SledNav counts distance since your last
   fill-up and warns you when the fuel left gets close to the distance back to your truck spot (or ride
   start). It allows 30% for winding trails plus a 15% reserve. Tap the fuel bar when you fill up.
@@ -34,7 +35,7 @@ Share → Add to Home Screen.
   setting, Truck spot and meet-up into one `SledNav-backup-YYYY-MM-DD.zip`. On iPhone, Save opens the
   share sheet, so choose **Save to Files** (iCloud Drive) or AirDrop or email it. **Restore** either
   **merges** (adds missing maps and meet-ups and keeps this phone's settings) or **replaces all**. The
-  library shows when you last backed up and moves the reminder to the top when maps, pins or rides have changed since,
+  library shows when you last backed up (below the maps) and highlights the reminder when maps, pins or rides have changed since,
   or after 14 days. SledNav also asks the phone to protect its storage from being cleared when space runs low.
 - **SOS screen**: large latitude/longitude, degrees-minutes-seconds and the **USNG/MGRS** grid
   reference that search and rescue uses, plus accuracy, elevation and the direction to your truck spot.

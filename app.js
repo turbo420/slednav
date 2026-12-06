@@ -782,6 +782,10 @@ async function openMap(m, { quiet = false } = {}) {
   // Load the picture first, then swap map, georeference and image together (draw() never sees a mix)
   const img = await createImageBitmap(await store.getImage(m.id));
   const oldImg = S.img;
+  // Rides saved before finished rides were hidden: take them off the map once (Pins & rides → Show brings one back)
+  let tidy = false;
+  for (const f of m.features || []) if (f.type === 'track' && f.hidden === undefined && f.id !== S.track?.id) { f.hidden = true; tidy = true; }
+  if (tidy) store.putMap(m);
   S.map = m;
   S.geo = buildGeo(m.geoPoints);
   S.img = img;
@@ -869,6 +873,7 @@ function draw() {
   const llToScreen = (ll) => toScreen(...g.toPx(ll[0], ll[1]));
   if (g) {
     for (const f of S.map.features) {
+      if (f.hidden) continue;                          // finished rides stay saved but off the map until shown
       if (f.type === 'pin') drawPin(llToScreen(f.coords[0]), f.color, f.name);
       else drawLine(f.coords.map(llToScreen), f.color, 4);
     }
@@ -1240,8 +1245,7 @@ async function editFeature(f) {
   } else if (r.button === 'ok') {
     f.name = r.values.name || f.name; f.note = r.values.note; f.color = r.values.color || f.color;
   } else if (r.button === 'go') {
-    const c = f.coords[Math.floor(f.coords.length / 2)];
-    centerOn(...S.geo.toPx(...c)); $('drawer').classList.remove('open');
+    showRide(f);
   }
   await save(); S.dirty = true; renderFeatures();
 }
@@ -1256,16 +1260,41 @@ function renderFeatures() {
         <small>${S.pos ? fmtDist(haversine([S.pos.lat, S.pos.lon], [m.lat, m.lon])) + ' away · ' : ''}${fmtLL(m.lat, m.lon)}</small></div>
     </div>`).join('') + `<b class="list-head">On this map</b>` : '';
   $('featureList').innerHTML = muHtml + (fs.length ? fs.map((f) => `
-    <div class="feature" data-id="${f.id}">
+    <div class="feature${f.hidden ? ' off' : ''}" data-id="${f.id}">
       <span class="dot" style="background:${f.color}"></span>
       <div class="info"><b>${f.type === 'pin' ? '📍' : '〰'} ${esc(f.name)}</b>
-        <small>${f.type === 'pin' ? fmtLL(...f.coords[0]) : fmtDist(pathLength(f.coords))}</small></div>
+        <small>${f.type === 'pin' ? fmtLL(...f.coords[0]) : fmtDist(pathLength(f.coords)) + (f.hidden ? ' · hidden' : '')}</small></div>
+      ${f.type !== 'pin' && f !== S.track ? `<button class="show-btn" data-show="${f.id}">${f.hidden ? 'Show' : 'Hide'}</button>` : ''}
     </div>`).join('') : '<p class="hint">No pins or rides on this map yet.</p>');
   $('featureList').querySelectorAll('.feature').forEach((el) => {
     el.querySelector('.info').onclick = el.dataset.mu
       ? () => meetupDialog(mus.find((m) => m.id === el.dataset.mu))
       : () => editFeature(fs.find((f) => f.id === el.dataset.id));
   });
+  $('featureList').querySelectorAll('[data-show]').forEach((b) => {
+    b.onclick = async () => {
+      const f = fs.find((x) => x.id === b.dataset.show);
+      if (f.hidden) return showRide(f);
+      f.hidden = true;
+      await save(); S.dirty = true; renderFeatures();
+    };
+  });
+}
+
+// Put a ride (or line) back on the map and frame the whole of it
+async function showRide(f) {
+  f.hidden = false;
+  $('drawer').classList.remove('open');
+  if (S.geo && f.coords.length) {
+    const px = f.coords.map((c) => S.geo.toPx(...c)), xs = px.map((p) => p[0]), ys = px.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const { width: w, height: h } = canvas.getBoundingClientRect();
+    const fit = Math.min(w / S.map.width, h / S.map.height) * 0.95;   // never smaller than the whole map
+    S.follow = false; $('btnLocate').classList.remove('on');
+    if (px.length > 1) S.view.s = Math.max(fit, Math.min(fit * 16, w * 0.8 / Math.max(x1 - x0, 1), h * 0.7 / Math.max(y1 - y0, 1)));
+    centerOn((x0 + x1) / 2, (y0 + y1) / 2);
+  }
+  await save(); S.dirty = true; renderFeatures();
 }
 
 async function toggleTrack() {
@@ -1297,15 +1326,18 @@ async function stopTrack() {
   } else {
     const s = t.stats;
     const avg = s.movingSec > 0 ? s.dist / s.movingSec : null;
+    t.hidden = true;                                   // off the map now; Pins & rides → Show brings it back
     dialog({
       title: 'Ride saved',
+      buttons: [{ label: 'OK', value: 'ok' }, { label: 'Show on map', value: 'show', cls: 'primary' }],
       html: `<p style="font-size:1.1rem;line-height:1.7">
         Distance: <b>${fmtDist(s.dist)}</b><br>
         Total time: <b>${fmtDuration((s.end - s.start) / 1000)}</b><br>
         Moving time: <b>${fmtDuration(s.movingSec)}</b><br>
         Average moving: <b>${fmtSpeed(avg)} ${speedUnit()}</b><br>
-        Top speed: <b>${fmtSpeed(s.maxSpeed)} ${speedUnit()}</b></p>`,
-    });
+        Top speed: <b>${fmtSpeed(s.maxSpeed)} ${speedUnit()}</b></p>
+        <p><small>It's off the map now. Open ☰ Pins &amp; rides and tap <b>Show</b> to see it again.</small></p>`,
+    }).then((r) => { if (r.button === 'show') showRide(t); });
   }
   await save(); S.dirty = true; renderFeatures();
 }

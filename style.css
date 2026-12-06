@@ -160,6 +160,9 @@ body.locked #btnSos { visibility: hidden; } /* the lock layer has its own SOS bu
 .feature .info { flex: 1; min-width: 0; cursor: pointer; }
 .feature .info b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .feature .info small { color: var(--muted); }
+.feature.off .dot { opacity: .35; }
+.feature .show-btn { flex: none; min-height: 40px; padding: 0 .9rem; border-radius: 10px; border: 1px solid var(--muted); background: transparent; color: inherit; font: inherit; font-weight: 600; }
+.feature.off .show-btn { background: var(--accent, #2b7de9); border-color: transparent; color: #fff; }
 
 /* ---------- Emergency ---------- */
 .sos-screen { position: fixed; inset: 0; z-index: 30; background: #111; color: #fff; display: flex; flex-direction: column; overflow-y: auto; }
